@@ -1,0 +1,431 @@
+(function() {
+  const BASE = "https://cdn.jsdelivr.net/gh/03090626m-byte/prism@main/";
+
+  function extractClock(str, fallback) {
+    const s = String(str || "");
+    const m1 = s.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
+    if (m1) return m1[0];
+    const m2 = s.match(/([子丑寅卯辰巳午未申酉戌亥]时(?:[一二三四]刻)?|[一二三四五]更)/);
+    if (m2) return m2[0];
+    return fallback;
+  }
+
+  function fixHeaderBar(D) {
+    const cClock = D.charTime || extractClock(D.charCity, "22:30");
+    const uClock = D.userTime || extractClock(D.userCity, cClock);
+    const root = document.getElementById("prism-root");
+    if (!root) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    const stage = document.getElementById("prism-stage");
+    let node;
+    while ((node = walker.nextNode())) {
+      if (stage && stage.contains(node)) continue;
+      let v = node.nodeValue || "";
+      if (v.includes("00:00") || v.includes("对方实时坐标") || v.includes("你的实时坐标")) {
+        if (D.charCity) v = v.replace("对方实时坐标", D.charCity);
+        if (D.userCity) v = v.replace("你的实时坐标", D.userCity);
+        v = v.replace(/00:00/g, v.includes(D.userCity || "你的") ? uClock : cClock);
+        node.nodeValue = v;
+      }
+    }
+  }
+
+  function normalizeData(D) {
+    if (!D || D.__hubNormalized) return D;
+    D.__hubNormalized = true;
+    const id = +(D.appId || 1);
+    const cName = D.charName || "他";
+    const uName = D.userName || "我";
+    D.charName = cName;
+    D.userName = uName;
+    D.chips = D.chips || D.QuickCapsules || [];
+    D.charTime = D.charTime || extractClock(D.charCity, "22:30");
+    D.userTime = D.userTime || extractClock(D.userCity, D.charTime);
+    D.env = Object.assign({
+      charLoc: D.charCity || "专属空间",
+      charWea: D.charWeather || "",
+      charTime: D.charTime,
+      userLoc: D.userCity || "当前位置",
+      userWea: D.userWeather || "",
+      userTime: D.userTime
+    }, D.env || {});
+
+    if (id === 1) {
+      D.footprints = D.footprints || D.visitors || [
+        { time: "刚刚 (停留10分钟)", act: `反复点开你的最新照片放大查看，顺手把你设为了置顶特别关心` },
+        { time: "25分钟前", act: `翻看你过往动态，逐一排查评论区里出现的陌生互动名单` },
+        { time: "今日稍早", act: `截图了你随口提过想吃的东西，私信叮嘱主厨提前备好` }
+      ];
+      const rawPosts = D.posts || D.moments || [];
+      D.posts = rawPosts.map((p, idx) => {
+        const cmts = (p.cmts || p.comments || p.replies || []).map(c => ({
+          u: c.u || c.user || c.author || "共同好友",
+          r: c.r || c.replyTo || "",
+          t: c.t || c.txt || c.text || c.content || "❤️"
+        }));
+        let pol = p.polaroid;
+        if (typeof pol === "string" || (!pol && (p.polaroidBack || p.back))) {
+          pol = { scene: typeof pol === "string" ? pol : "📸 定格瞬间", back: p.polaroidBack || p.back || ("—— " + cName) };
+        }
+        return Object.assign({}, p, {
+          id: idx + 1,
+          who: p.who || (p.isChar ? "char" : (p.name === uName ? "user" : "npc")),
+          name: p.name || p.user || p.author || (p.isChar ? cName : "好友"),
+          text: p.text || p.body || p.content || p.desc || p.txt || p.t || "",
+          revoked: p.revoked || p.recalled || p.recalledComment || "",
+          polaroid: pol || null,
+          likes: (Array.isArray(p.likes) && p.likes.length) ? p.likes : [cName, "共同死党", "头号闺蜜"],
+          cmts: cmts
+        });
+      });
+    } else if (id === 2) {
+      D.notes = (D.notes || D.posts || []).map((n, idx) => Object.assign({}, n, {
+        id: idx + 1,
+        author: n.author || n.user || n.u || uName,
+        desc: n.desc || n.body || n.content || n.text || "",
+        likes: n.likes || "3.8w",
+        cmts: (n.cmts || n.comments || n.replies || []).map((c, ci) => ({
+          id: ci + 1,
+          u: c.u || c.user || c.author || "小红薯",
+          isMomo: !!(c.isMomo || c.isChar),
+          lk: Number(c.lk || c.likes) || (360 + ci * 90),
+          ip: c.ip || "同城",
+          t: c.t || c.txt || c.text || "太好磕了！！"
+        }))
+      }));
+      const rawDms = D.dms || D.messages || [];
+      D.dms = rawDms.length ? rawDms.map((m, i) => Object.assign({}, m, {
+        id: i + 1,
+        from: (m.from === "me" || m.who === "me" || m.who === "user") ? "me" : (m.from || m.u || m.user || "momo"),
+        txt: m.txt || m.t || m.text || m.msg || ""
+      })) : [
+        { id: 1, from: D.momoName || "momo (他的潜水小号)", time: "刚刚", txt: "刚看到你发的新笔记了……拍得很好看，但外头风大，记得把我的外套穿好。" },
+        { id: 2, from: "互动通知 · 赞和收藏", time: "5分钟前", txt: `用户 [${D.momoName || "momo"}] 刚刚一口气点赞并收藏了你主页的全部日常笔记！` },
+        { id: 3, from: "头号闺蜜", time: "12分钟前", txt: "宝！！偶遇你们俩同框的那篇路透笔记已经破十万赞啦！！" },
+        { id: 4, from: "品牌VIP公关顾问", time: "30分钟前", txt: `${uName}您好，先生为您预留的本季孤品高定系列已送达私宅。` }
+      ];
+    } else if (id === 3) {
+      D.trends = (D.trends || D.hotList || []).map((t, i) => Object.assign({
+        rank: i + 1, topic: t.topic || t.title || t.word || "#实时热议#", heat: t.heat || t.hot || "350.2万", tag: t.tag || "热", tc: t.tc || "#FF2D55"
+      }, t));
+      D.feeds = (D.feeds || D.posts || []).map((f, idx) => {
+        const lkNum = parseInt(String(f.lk || f.likes || 36800).replace(/[^0-9]/g, ""), 10) || 36800;
+        return Object.assign({}, f, {
+          id: idx + 1,
+          user: f.user || f.author || f.name || "认证大V",
+          text: f.text || f.body || f.content || f.txt || "",
+          lk: lkNum, likes: lkNum,
+          rp: parseInt(String(f.rp || f.reposts || 4200).replace(/[^0-9]/g, ""), 10) || 4200,
+          cmts: (f.cmts || f.comments || f.replies || []).map(c => ({
+            u: c.u || c.user || c.author || "热心网友",
+            ip: c.ip || "同城",
+            lk: Number(c.lk || c.likes) || 680,
+            t: c.t || c.txt || c.text || "前排磕到了！！",
+            sub: Array.isArray(c.sub) ? c.sub : []
+          }))
+        });
+      });
+    } else if (id === 4) {
+      D.tweets = (D.tweets || D.posts || []).map((t, idx) => Object.assign({}, t, {
+        id: idx + 1,
+        tab: t.tab || (idx % 3 === 2 ? "following" : "forYou"),
+        name: t.name || t.user || (t.isChar ? cName : "Global Insider"),
+        handle: t.handle || (t.isChar ? (D.charHandle || "@official_him") : "@insider_news"),
+        raw: t.raw || t.rawText || t.text || "",
+        text: t.text || t.rawText || t.raw || "",
+        trans: t.trans || t.transText || "",
+        lk: parseInt(String(t.lk || t.likes || 52000).replace(/[^0-9]/g, ""), 10) || 52000,
+        rp: parseInt(String(t.rp || t.retweets || 6400).replace(/[^0-9]/g, ""), 10) || 6400,
+        cmts: (t.cmts || t.comments || t.replies || []).map(c => ({
+          n: c.n || c.name || c.u || c.user || "User",
+          h: c.h || c.handle || "@user",
+          t: c.t || c.txt || c.text || "🔥",
+          isCatch: !!c.isCatch, isAlt: !!c.isAlt
+        }))
+      }));
+    } else if (id === 7) {
+      D.wvPosts = (D.wvPosts || D.artistPosts || D.posts || []).map((p, idx) => Object.assign({}, p, {
+        id: idx + 1,
+        author: p.author || p.user || cName,
+        text: p.text || p.body || p.content || "",
+        likes: Number(p.likes || p.lk) || 88000,
+        cmts: (p.cmts || p.comments || p.replies || []).map(c => ({
+          u: c.u || c.user || "粉丝", isRep: !!(c.isRep || c.isChar), t: c.t || c.txt || c.text || "❤️"
+        }))
+      }));
+      D.bubbles = (D.bubbles || D.bubbleMsgs || D.dms || []).map(b => Object.assign({}, b, {
+        from: (b.from === "me" || b.who === "me" || b.who === "user") ? "me" : "char",
+        txt: b.txt || b.t || b.text || b.msg || ""
+      }));
+      if (Array.isArray(D.moments)) D.moments.forEach((m, i) => { m.id = i + 1; });
+      if (Array.isArray(D.myCards)) D.myCards.forEach((c, i) => { c.id = i + 1; });
+    } else if (id === 10) {
+      if (Array.isArray(D.broMsgs) && !D.broGroup) {
+        D.broGroup = { name: D.groupName || "死党无内鬼私密群 (5)", revokedSecret: D.revokedSecret || D.recalledSecret, msgs: D.broMsgs };
+      }
+      if (D.recalledSecret && !D.revokedSecret) D.revokedSecret = D.recalledSecret;
+      if (Array.isArray(D.famMsgs) && !D.famGroup) {
+        D.famGroup = { name: "相亲相爱一家人 (8)", msgs: D.famMsgs };
+      }
+      [D.broGroup, D.famGroup].forEach(g => {
+        if (g && Array.isArray(g.msgs)) {
+          g.msgs.forEach(m => { m.t = m.t || m.txt || m.text || m.msg || ""; });
+        }
+      });
+    } else if (id === 11) {
+      D.msgs = (D.msgs || D.messages || []).map((m, idx) => {
+        const copy = Object.assign({}, m, { id: idx + 1, t: m.t || m.txt || m.text || m.msg || "" });
+        if (copy.live || copy._liveStatic) {
+          const stTxt = copy._liveStatic || (typeof copy.live === "object" ? (copy.live.scene || copy.live.front || copy.live.title) : String(copy.live));
+          const dyTxt = copy._liveDynamic || (typeof copy.live === "object" ? (copy.live.motion || copy.live.act || copy.live.desc || copy.live.detail || stTxt) : stTxt);
+          copy.live = Object.assign({
+            tag: "◎ LIVE 实况", cover: stTxt, front: stTxt, static: stTxt, scene: stTxt, title: stTxt, tit: stTxt,
+            motion: dyTxt, act: dyTxt, dyn: dyTxt, dynamic: dyTxt, play: dyTxt, desc: dyTxt, detail: dyTxt, txt: dyTxt, t: dyTxt, text: dyTxt, sub: dyTxt, note: dyTxt, secret: dyTxt
+          }, typeof copy.live === "object" ? copy.live : {});
+        }
+        return copy;
+      });
+    } else if (id === 12) {
+      if (Array.isArray(D.markets)) {
+        D.markets.forEach(mk => {
+          if (!Array.isArray(mk.pts) || mk.pts.length < 3) mk.pts = (mk.chg >= 0 ? [40,48,55,63,72,84,95] :);
+        });
+      }
+      if (Array.isArray(D.articles)) {
+        D.articles.forEach((a, i) => {
+          a.id = i + 1;
+          a.body = a.body || a.content || a.text || "";
+          a.cmts = (a.cmts || a.comments || a.replies || []).map(c => ({ u: c.u || c.user || "内参读者", t: c.t || c.txt || c.text || "已阅" }));
+        });
+      }
+      if (Array.isArray(D.timeline)) {
+        D.timeline = D.timeline.map((tl, idx) => {
+          const tm = tl.time || tl.tm || tl.date || tl._tm || tl._time || ("阶段 0" + (idx + 1));
+          const pub = tl.pub || tl.surf || tl.surface || tl.title || tl.tit || tl.t || tl.evt || tl.head || tl._pub || tl._title || "关键线索节点";
+          const sec = tl.secret || tl.sec || tl.hid || tl.hidden || tl.truth || tl.desc || tl.detail || tl.d || tl.sub || tl.txt || tl.body || tl._sec || tl._secret || pub;
+          return Object.assign({}, tl, {
+            id: idx + 1, time: tm, tm: tm, date: tm,
+            title: pub, tit: pub, t: pub, pub: pub, surf: pub, surface: pub, evt: pub, head: pub,
+            secret: sec, sec: sec, hid: sec, hidden: sec, truth: sec, desc: sec, detail: sec, d: sec, sub: sec, txt: sec, body: sec
+          });
+        });
+      }
+    } else if (id === 18) {
+      D.userNotes = D.userNotes || D.userMemos || [];
+    }
+    return D;
+  }
+
+  function attachApp01Hooks(P, D) {
+    const timer = setInterval(function() {
+      if (!window.M1) return;
+      clearInterval(timer);
+      window.M1.toggleLike = function(pid) {
+        const p = (D.posts || []).find(x => x.id == pid);
+        if (!p) return;
+        p.likes = p.likes || [];
+        const u = D.userName || "我", idx = p.likes.indexOf(u);
+        if (idx === -1) {
+          p.likes.unshift(u);
+          P.vibrate(18); P.burst("❤️", "rise", 8); P.toast("❤️ 已点赞！");
+          P.log(`在朋友圈给「${p.who === "char" ? D.charName : (p.name || u)}」的动态点了赞`);
+        } else {
+          p.likes.splice(idx, 1); P.vibrate(10); P.toast("已取消点赞");
+        }
+        const curOn = document.querySelector(".m1-fbar .on");
+        const tTxt = curOn ? curOn.textContent : "";
+        window.M1.setTab(tTxt.includes("只看") ? "char" : (tTxt.includes("仅我") ? "only" : (tTxt.includes("相册") ? "me" : "all")));
+      };
+      function bindLikes() {
+        document.querySelectorAll(".m1-row").forEach(row => {
+          const cmtBtn = row.querySelector("button.m1-btn[onclick*='M1.cmt']");
+          if (!cmtBtn) return;
+          const m = cmtBtn.getAttribute("onclick").match(/M1\.cmt\(([^)]+)\)/);
+          if (!m) return;
+          const pid = m, p = (D.posts || []).find(x => x.id == pid);
+          if (!p) return;
+          const liked = (p.likes || []).includes(D.userName || "我");
+          const lkLine = row.querySelector(".m1-lkline");
+          if (lkLine && !lkLine.dataset.bound) {
+            lkLine.dataset.bound = "1";
+            lkLine.style.cursor = "pointer";
+            lkLine.onclick = function() { window.M1.toggleLike(pid); setTimeout(bindLikes, 30); };
+          }
+          const metaBox = row.querySelector(".m1-meta > div");
+          if (metaBox && !metaBox.querySelector(".m1-like-pill")) {
+            const btn = document.createElement("span");
+            btn.className = "m1-like-pill";
+            btn.style.cssText = "padding:2px 8px;border-radius:6px;cursor:pointer;font-size:10.5px;font-weight:800;background:" + (liked ? "#FFE4E6" : "var(--sub)") + ";color:" + (liked ? "#E11D48" : "var(--lnk)");
+            btn.innerHTML = liked ? "❤️ 已赞" : "🤍 赞";
+            btn.onclick = function() { window.M1.toggleLike(pid); setTimeout(bindLikes, 30); };
+            metaBox.prepend(btn);
+          }
+        });
+      }
+      bindLikes();
+      P.stage().addEventListener("click", function() { setTimeout(bindLikes, 40); });
+    }, 70);
+  }
+
+  function attachApp03Hooks(P, D) {
+    const timer = setInterval(function() {
+      if (!window.WB) return;
+      clearInterval(timer);
+      const origLike = window.WB.like;
+      window.WB.like = function(fid) {
+        const f = (D.feeds || []).find(x => x.id == fid);
+        if (f) {
+          const wasLiked = !!f.liked;
+          if (origLike) origLike(fid);
+          if (f.liked === wasLiked) f.liked = !wasLiked;
+          const delta = f.liked ? 1 : -1;
+          if (typeof f.lk === "number") f.lk += delta;
+          if (typeof f.likes === "number") f.likes += delta;
+        } else if (origLike) { origLike(fid); }
+        setTimeout(syncDom, 25);
+      };
+      function syncDom() {
+        document.querySelectorAll(".wb-card").forEach(card => {
+          const inp = card.querySelector("input[id^='wbc-']");
+          const fid = inp ? inp.id.replace("wbc-", "") : null;
+          const f = fid ? (D.feeds || []).find(x => x.id == fid) : null;
+          if (f) {
+            card.querySelectorAll("[onclick*='WB.like']").forEach(btn => {
+              btn.innerHTML = (f.liked ? "❤️ 已赞 " : "🤍 赞 ") + (f.lk || f.likes || 1);
+              if (f.liked) btn.style.color = "#FF2D55";
+            });
+          }
+        });
+      }
+      syncDom();
+      P.stage().addEventListener("click", function() { setTimeout(syncDom, 35); });
+    }, 70);
+  }
+
+  function loadScript(file, cb) {
+    const s = document.createElement("script");
+    s.src = BASE + file + ".js";
+    s.onload = function() { if (cb) cb(); };
+    s.onerror = function() { if (window.PrismOS && window.PrismOS.toast) window.PrismOS.toast("⚠️ 模块加载异常: " + file); };
+    document.head.appendChild(s);
+  }
+
+  async function loadRestoredPod(P, D, id, ns, file, pairIds) {
+    window[ns] = window[ns] || {};
+    if (typeof window[ns][id] !== "function") {
+      try {
+        let code = await fetch(BASE + file + ".js").then(r => r.text());
+        if (file === "v5c") code = code.replace(/1993\s*格兰多纳/g, "传世珍藏 格兰多纳");
+        if (file === "v3b" && (D.charTaboo || D.userTaboo)) {
+          const seg = code.slice(Math.max(0, code.indexOf("charTaboo")), code.indexOf("charTaboo") + 280);
+          if (/charTaboo\s*\|\|\s*\[/.test(seg) && !Array.isArray(D.charTaboo)) {
+            D.charTaboo = String(D.charTaboo).split(/[·,，；;]+/).map(s => s.trim()).filter(Boolean);
+            D.userTaboo = String(D.userTaboo || "").split(/[·,，；;]+/).map(s => s.trim()).filter(Boolean);
+          } else if (!/charTaboo\s*\|\|\s*\[/.test(seg) && Array.isArray(D.charTaboo)) {
+            D.charTaboo = D.charTaboo.join(" · ");
+            D.userTaboo = (D.userTaboo || []).join(" · ");
+          }
+        }
+        const re = new RegExp("window\\." + ns + "\\s*=\\s*function", "g");
+        let idx = 0;
+        code = code.replace(re, function() {
+          const k = pairIds[idx] || pairIds[0];
+          idx += 1;
+          return "window." + ns + '["' + k + '"] = function';
+        });
+        const sc = document.createElement("script");
+        sc.textContent = code;
+        document.head.appendChild(sc);
+      } catch (e) {
+        return loadScript(ns === "PRISM_V3" ? "pod-3" : (ns === "PRISM_V4" ? "pod-4" : "pod-5"));
+      }
+    }
+    if (typeof window[ns][id] === "function") {
+      window[ns][id](P, D);
+    } else if (ns === "PRISM_V3") {
+      loadScript("pod-3");
+    }
+  }
+
+  normalizeData(window.PRISM_DATA || {});
+
+  window.PRISM_DEV = function(P, D) {
+    normalizeData(D);
+    setTimeout(function() { fixHeaderBar(D); }, 30);
+    const id = +(D.appId || 1);
+
+    if (D.universalMode === true && id >= 38) {
+      return P.renderInfinite(D);
+    }
+    if (id >= 39 || id < 1) {
+      return P.renderInfinite(D);
+    }
+    if (id === 5 || id === 6 || id === 8 || id === 9) {
+      if (window.PRISM_PRO && typeof window.PRISM_PRO[id] === "function") {
+        return window.PRISM_PRO[id](P, D);
+      }
+      return loadScript("v12-pro", function() {
+        if (window.PRISM_PRO && typeof window.PRISM_PRO[id] === "function") window.PRISM_PRO[id](P, D);
+      });
+    }
+    if (id <= 7) {
+      return loadScript("v1-router", function() {
+        if (id === 1) attachApp01Hooks(P, D);
+        if (id === 3) attachApp03Hooks(P, D);
+      });
+    }
+    if (id <= 12) {
+      if (id === 11) {
+        fetch(BASE + "v2b.js").then(r => r.text()).then(code => {
+          const allKeys = Array.from(new Set((code.match(/\.([a-zA-Z0-9_]+)/g) || []).map(x => x.slice(1)))).filter(k => k.length < 16);
+          (D.msgs || []).forEach(m => {
+            if (m.live && typeof m.live === "object") {
+              const dyn = m.live.motion || m.live.desc || m.live.scene || "实况动态画面";
+              allKeys.forEach(k => { if (m.live[k] === undefined && !/^(map|join|slice|find|push|includes|length|style|src|img|url)$/.test(k)) m.live[k] = dyn; });
+            }
+          });
+          loadScript("pod-2");
+        }).catch(() => loadScript("pod-2"));
+        return;
+      }
+      if (id === 12) {
+        fetch(BASE + "v2c.js").then(r => r.text()).then(code => {
+          const tlKeys = Array.from(new Set((code.match(/\btl\.([a-zA-Z0-9_]+)/g) || []).map(x => x.slice(3))));
+          (D.timeline || []).forEach(it => {
+            tlKeys.forEach(k => { if (it[k] === undefined) it[k] = it.secret || it.title || ""; });
+          });
+          loadScript("pod-2");
+        }).catch(() => loadScript("pod-2"));
+        return;
+      }
+      return loadScript("pod-2");
+    }
+    if (id <= 17) {
+      if (id === 16 && (D.charTaboo || D.userTaboo)) {
+        return loadRestoredPod(P, D, id, "PRISM_V3", "v3b",);
+      }
+      return loadScript("pod-3");
+    }
+    if (id <= 23) {
+      const v4Map = { 18:["v4a",], 19:["v4a",], 20:["v4b",], 21:["v4b",], 22:["v4c",], 23:["v4c",] };
+      const cfg = v4Map[id];
+      return loadRestoredPod(P, D, id, "PRISM_V4", cfg[0], cfg);
+    }
+    if (id <= 29) {
+      const v5Map = { 24:["v5a",], 25:["v5a",], 26:["v5b",], 27:["v5b",], 28:["v5c",[28,29]], 29:["v5c",[28,29]] };
+      const cfg = v5Map[id];
+      return loadRestoredPod(P, D, id, "PRISM_V5", cfg[0], cfg);
+    }
+    if (id <= 36) {
+      return loadScript("v6-core");
+    }
+    if (id <= 38) {
+      return loadScript("v7-core");
+    }
+    return P.renderInfinite(D);
+  };
+
+  if (window.PrismOS && document.getElementById("prism-stage")) {
+    window.PRISM_DEV(window.PrismOS, window.PrismOS.data || window.PRISM_DATA || {});
+  }
+})();
