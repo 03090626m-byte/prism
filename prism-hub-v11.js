@@ -1,0 +1,921 @@
+(function() {
+  const CDN_A = "https://cdn.jsdelivr.net/gh/03090626m-byte/prism@main/";
+  const CDN_B = "https://fastly.jsdelivr.net/gh/03090626m-byte/prism@main/";
+
+  function extractClock(str, fallback) {
+    const s = String(str || "");
+    const m1 = s.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
+    if (m1) return m1.at(0);
+    const m2 = s.match(/([子丑寅卯辰巳午未申酉戌亥]时(?:[一二三四]刻)?|[一二三四五]更)/);
+    if (m2) return m2.at(0);
+    return fallback;
+  }
+
+  function stripClock(str) {
+    return String(str || "")
+      .replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/g, "")
+      .replace(/([子丑寅卯辰巳午未申酉戌亥]时(?:[一二三四]刻)?|[一二三四五]更)/g, "")
+      .trim();
+  }
+
+  function updateTopEnvBar(D) {
+    const bar = document.querySelector(".p-env-bar");
+    if (!bar) return;
+    const cClock = D.charTime || extractClock(D.charCity, "22:30");
+    const uClock = D.userTime || extractClock(D.userCity, cClock);
+    const cLoc = stripClock(D.charCity) || ((D.charName || "他") + "所在空间");
+    const uLoc = stripClock(D.userCity) || ((D.userName || "我") + "所在空间");
+    const cWea = D.charWeather ? (" · " + D.charWeather) : "";
+    const uWea = D.userWeather ? (" · " + D.userWeather) : "";
+    bar.innerHTML =
+      "<span>📍 " + cLoc + cWea + " · " + cClock + "</span>" +
+      "<span style=\"color:#B993FF;font-weight:900\">⇄</span>" +
+      "<span>📍 " + uLoc + uWea + " · " + uClock + "</span>";
+  }
+
+  function attachTransHtml(rawTxt, transTxt, accentColor) {
+    const main = String(rawTxt || "");
+    let tr = String(transTxt || "").trim();
+    if (!tr) {
+      const splitMatch = main.match(/^([\s\S]+?)\n+\s*(?:🌐\s*)?(?:\[译\]|【译】|译文[:：]|译[:：])\s*([\s\S]+)$/);
+      if (splitMatch) {
+        return splitMatch.at(1).trim() +
+          `<div style="margin-top:4px;padding:4px 8px;border-radius:6px;background:rgba(29,155,240,.09);border-left:2.5px solid ${accentColor || '#1D9BF0'};font-size:11px;line-height:1.45;opacity:.92">🌐 译：${splitMatch.at(2).trim()}</div>`;
+      }
+      return main;
+    }
+    if (main.includes(tr)) return main;
+    tr = tr.replace(/^(?:🌐\s*)?(?:\[译\]|【译】|【Grok AI 译文】|译文[:：]|译[:：])\s*/, "");
+    return main +
+      `<div style="margin-top:4px;padding:4px 8px;border-radius:6px;background:rgba(29,155,240,.09);border-left:2.5px solid ${accentColor || '#1D9BF0'};font-size:11px;line-height:1.45;opacity:.92">🌐 译：${tr}</div>`;
+  }
+
+  function pickArray(D, keys, allowDeepSniff) {
+    for (let i = 0; i < keys.length; i++) {
+      const val = Reflect.get(D, keys.at(i));
+      if (Array.isArray(val) && val.length > 0) return val;
+    }
+    if (allowDeepSniff) {
+      const skip = /^(QuickCapsules|chips|tabs|hotWords|likes|charTaboo|userTaboo|footprints|trends|markets|env)$/;
+      const allK = Object.keys(D);
+      for (let j = 0; j < allK.length; j++) {
+        const key = allK.at(j);
+        if (skip.test(key)) continue;
+        const v = Reflect.get(D, key);
+        if (Array.isArray(v) && v.length > 0 && (typeof v.at(0) === "object" || typeof v.at(0) === "string")) {
+          return v;
+        }
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          const subKeys = Object.keys(v);
+          for (let s = 0; s < subKeys.length; s++) {
+            const sv = Reflect.get(v, subKeys.at(s));
+            if (Array.isArray(sv) && sv.length > 0 && typeof sv.at(0) === "object") return sv;
+          }
+        }
+      }
+    }
+    return Array.of();
+  }
+
+  function renderInfinitePro(P, D) {
+    const cName = D.charName || "他", uName = D.userName || "我";
+    const accent = D.themeColor || "#8B5CF6";
+    const title = D.title || D.appTitle || D.appName || "PrismOS 专属全息衍生终端";
+    const subtitle = D.subtitle || D.appDesc || (cName + " ⇄ " + uName + " · 实时沉浸交互视界");
+
+    function buildItem(it, idx) {
+      const nm = it.name || it.title || it.tit || ("交互项目 #" + (idx + 1));
+      const ac = it.act || it.action || it.btn || "✨ 触发专属互动";
+      return {
+        name: nm,
+        tag: it.tag || it.badge || "✦ 实时焦点",
+        desc: it.desc || it.body || it.text || it.content || "",
+        secret: it.secret || it.hidden || it.scratch || "",
+        unmasked: false,
+        act: ac,
+        done: false,
+        emoji: it.emoji || "✨",
+        log: it.log || ("在【" + title + "】执行了「" + ac + "」— " + nm),
+        likes: Number(it.likes || it.lk) || (128 + idx * 37),
+        liked: false
+      };
+    }
+
+    const rawItems = pickArray(D, Array.of("items", "list", "cards", "entries"), true);
+    let tabList = Array.of();
+    if (Array.isArray(D.tabs) && D.tabs.length > 0) {
+      if (typeof D.tabs.at(0) === "string") {
+        tabList = D.tabs.map(function(tStr, ti) {
+          const matched = rawItems.filter(function(x) { return x && x.tab === tStr; });
+          const src = matched.length ? matched : (ti === 0 ? rawItems : Array.of());
+          return { title: tStr, items: src.map(buildItem) };
+        });
+      } else {
+        tabList = D.tabs.map(function(tb) {
+          return { title: tb.title || tb.name || "核心视界", items: (tb.items || Array.of()).map(buildItem) };
+        });
+      }
+    } else {
+      tabList = Array.of({ title: "✦ 核心视界", items: rawItems.map(buildItem) });
+    }
+
+    const st = { dark: true, curT: 0, noteDraft: "", logs: Array.of() };
+    const css = `#prism-stage{padding-bottom:0!important}#prism-stage>div{min-height:100%!important;height:max-content!important}
+.inf-wrap{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;padding:12px 12px 92px;box-sizing:border-box;transition:all .25s}
+.inf-dark{background:#0D0C14;color:#F4F2F8}.inf-light{background:#F5F4FA;color:#1B1824}
+.inf-hero{border-radius:18px;padding:15px;margin-bottom:11px;background:linear-gradient(135deg,#241B3B,#13101E);color:#FFF;border:1px solid rgba(185,147,255,.32);box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.inf-tabs{display:flex;gap:7px;overflow-x:auto;padding-bottom:4px;margin-bottom:11px}
+.inf-tbtn{padding:8px 13px;border-radius:11px;border:1px solid rgba(185,147,255,.28);font-size:11.5px;font-weight:800;white-space:nowrap;cursor:pointer}
+.inf-dark .inf-tbtn{background:#1A1726;color:#CFC8E2}.inf-light .inf-tbtn{background:#FFF;color:#4B4460}
+.inf-tbtn.on{background:${accent}!important;color:#FFF!important;border-color:transparent!important;box-shadow:0 4px 12px rgba(139,92,246,.35)}
+.inf-card{border-radius:15px;padding:13px;margin-bottom:10px}
+.inf-dark .inf-card{background:#171522;border:1px solid rgba(255,255,255,.09)}.inf-light .inf-card{background:#FFF;border:1px solid rgba(27,24,36,.09);box-shadow:0 2px 8px rgba(0,0,0,.03)}
+.inf-sec{margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(243,208,120,.1);border:1px dashed rgba(243,208,120,.45);font-size:11.5px;color:#F3D078;cursor:pointer;line-height:1.55}
+.inf-sec.blur span{filter:blur(5px);user-select:none;transition:.25s}
+.inf-abtn{margin-top:9px;width:100%;padding:9px;border-radius:10px;border:none;font-size:11.5px;font-weight:900;cursor:pointer;transition:.2s}
+.inf-inp{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:9px;border:1px solid rgba(185,147,255,.35);font-size:12px;outline:none;background:#FFF;color:#111}
+.inf-dark .inf-inp{background:#0D0C14;color:#F4F2F8}`;
+
+    window.PRISM_INF = {
+      toggleSkin() { st.dark = !st.dark; draw(); },
+      setTab(idx) { st.curT = idx; P.vibrate(12); draw(); },
+      unmask(ti, ii) {
+        const tb = tabList.at(ti), it = tb && tb.items.at(ii);
+        if (!it) return;
+        it.unmasked = !it.unmasked;
+        P.vibrate(20); P.playTone(740, "sine", 0.06, 0.04);
+        if (it.unmasked) { P.burst("🔓", "rise", 8); P.toast("🔓 已破译隐藏批注！"); P.log("在【" + title + "】刮开「" + it.name + "」的隐藏内幕：" + it.secret); }
+        draw();
+      },
+      doAct(ti, ii) {
+        const tb = tabList.at(ti), it = tb && tb.items.at(ii);
+        if (!it) return;
+        it.done = !it.done; P.vibrate(28); P.playTrack("clink");
+        if (it.done) { P.burst(it.emoji || "✨", "rise", 12); P.toast("✅ 已触发：" + it.act); P.log(it.log); }
+        else { P.toast("已重置操作状态"); }
+        draw();
+      },
+      toggleLike(ti, ii) {
+        const tb = tabList.at(ti), it = tb && tb.items.at(ii);
+        if (!it) return;
+        it.liked = !it.liked; it.likes += it.liked ? 1 : -1; P.vibrate(15);
+        if (it.liked) { P.burst("❤️", "rise", 6); P.toast("❤️ 标记心仪 +1！"); P.log("在【" + title + "】给「" + it.name + "」点了红心关注", true); }
+        draw();
+      },
+      silentInp(v) { st.noteDraft = v; },
+      sendNote() {
+        const v = (st.noteDraft || "").trim();
+        if (!v) { P.toast("请先输入互动指令或留言"); return; }
+        st.logs.unshift({ user: uName, txt: v, reply: cName + " 实时响应：收到你的指令了，“" + v + "”——这就按你说的办。" });
+        st.noteDraft = ""; P.vibrate(25); P.playTrack("synth"); P.burst("💌", "rise", 10);
+        P.toast("✨ 已同步操作并收到 " + cName + " 的即时响应！");
+        P.log("在【" + title + "】发起即时互动：“" + v + "”"); draw();
+      }
+    };
+
+    function draw() {
+      P.stage().style.background = st.dark ? "#0D0C14" : "#F5F4FA";
+      const curTabObj = tabList.at(st.curT) || tabList.at(0);
+      const itemsHtml = (curTabObj.items || Array.of()).map(function(it, ii) {
+        return `<div class="inf-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><b style="font-size:13.5px;line-height:1.4">${it.name}</b><span style="font-size:10px;padding:2px 8px;border-radius:6px;background:rgba(139,92,246,.16);color:#C4B5FD;font-weight:800;white-space:nowrap">${it.tag}</span></div>
+          <div style="font-size:12px;opacity:.85;margin-top:6px;line-height:1.6">${it.desc}</div>
+          ${it.secret ? `<div class="inf-sec ${it.unmasked ? '' : 'blur'}" onclick="PRISM_INF.unmask(${st.curT},${ii})">🔒 隐藏细节：<span>${it.secret}</span> ${it.unmasked ? '' : '<b style="margin-left:6px;text-decoration:underline">[点击破译]</b>'}</div>` : ""}
+          <div style="display:flex;gap:7px;margin-top:9px;align-items:center">
+            <button class="inf-abtn" style="margin-top:0;flex:1;background:${it.done ? '#10B981' : accent};color:#FFF" onclick="PRISM_INF.doAct(${st.curT},${ii})">${it.done ? ("✅ 已执行 · " + it.act) : it.act}</button>
+            <button onclick="PRISM_INF.toggleLike(${st.curT},${ii})" style="padding:8px 11px;border-radius:10px;border:1px solid ${it.liked ? '#F43F5E' : 'rgba(148,163,184,.3)'};background:${it.liked ? 'rgba(244,63,94,.14)' : 'transparent'};color:${it.liked ? '#F43F5E' : 'inherit'};font-size:11px;font-weight:900;cursor:pointer;white-space:nowrap">${it.liked ? "❤️ " : "🤍 "}${it.likes}</button>
+          </div>
+        </div>`;
+      }).join("");
+
+      P.stage().innerHTML = `<style>${css}</style>
+        <div class="inf-wrap ${st.dark ? 'inf-dark' : 'inf-light'}">
+          <div class="inf-hero">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div style="font-size:15.5px;font-weight:900;color:#F3D078">${title}</div><button onclick="PRISM_INF.toggleSkin()" style="padding:3px 9px;border-radius:99px;border:1px solid #F3D078;background:transparent;color:#F3D078;font-size:10px;cursor:pointer">${st.dark ? "☀️浅昼" : "🌙暗夜"}</button></div>
+            <div style="font-size:11.5px;color:#CFC8E2;margin-top:5px">${subtitle}</div>
+          </div>
+          <div class="inf-tabs">${tabList.map(function(tb, ti) { return `<button class="inf-tbtn ${ti === st.curT ? 'on' : ''}" onclick="PRISM_INF.setTab(${ti})">${tb.title} (${tb.items.length})</button>`; }).join("")}</div>
+          ${itemsHtml}
+          <div class="inf-card">
+            <b style="font-size:12px;display:block;margin-bottom:7px">✍️ 现场交互指令栏（输入任意动作或批注，${cName}实时响应）：</b>
+            <div style="display:flex;gap:6px"><input type="text" class="inf-inp" value="${st.noteDraft}" oninput="PRISM_INF.silentInp(this.value)" placeholder="输入你在此场景下的操作或悄悄话..."><button onclick="PRISM_INF.sendNote()" style="padding:8px 13px;border-radius:9px;border:none;background:${accent};color:#FFF;font-weight:900;font-size:11.5px;cursor:pointer;white-space:nowrap">执行</button></div>
+            ${st.logs.map(function(lg) { return `<div style="margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(139,92,246,.1);font-size:11.5px;line-height:1.55"><div><b>🦢 ${lg.user}：</b>${lg.txt}</div><div style="color:#F43F5E;margin-top:3px"><b>🖤 ${lg.reply}</b></div></div>`; }).join("")}
+          </div>
+        </div>`;
+    }
+    window.__PRISM_RERENDER = draw;
+    draw();
+  }
+
+  function toShopTupleList(arr, prefix, defCat, defIcon) {
+    if (!Array.isArray(arr)) return Array.of();
+    return arr.map(function(it, idx) {
+      if (Array.isArray(it) && it.length >= 5) return it;
+      if (it && typeof it === "object") {
+        return Array.of(
+          String(it.id || (prefix + (idx + 1))), String(it.cat || defCat), String(it.name || it.title || "高定甄选单品"),
+          String(it.desc || it.sub || "专属定制"), Number(it.price) || 520, String(it.tag || it.badge || "专属定制"),
+          String(it.icon || it.emoji || defIcon), String(it.sales || "999+好评")
+        );
+      }
+      return null;
+    }).filter(Boolean);
+  }
+
+  function toAuctionTupleList(arr) {
+    if (!Array.isArray(arr)) return Array.of();
+    const validHalls = "h1,jewel,watch,inst,estate,ancient".split(",");
+    return arr.map(function(it, idx) {
+      if (Array.isArray(it) && it.length >= 9) return it;
+      if (!it || typeof it !== "object") return null;
+      const rawCat = String(it.hall || it.cat || "h1").toLowerCase();
+      const hallId = validHalls.includes(rawCat) ? rawCat : "h1";
+      let baseNum = parseFloat(String(it.base || it.price || it.cur || it.est || 1800000).replace(/[^0-9.]/g, "")) || 1800000;
+      if (baseNum > 0 && baseNum < 50000) baseNum = Math.round(baseNum * 10000);
+      const stepNum = Number(it.step) || Math.max(50000, Math.round(baseNum * 0.08));
+      return Array.of(
+        String(it.id || ("CL" + (idx + 1))), hallId,
+        String(it.name || it.title || it.tit || "夜场特拍孤品"),
+        String(it.desc || it.body || it.text || it.sub || "顶层01号神秘包厢已提前下达无限额保底竞拍指令"),
+        baseNum, stepNum, String(it.icon || it.emoji || "💎"),
+        String(it.holder || it.initHolder || it.buyer || "VIP 01号神秘包厢"),
+        String(it.tag || it.code || it.badge || ("夜场特拍 LOT 0" + (idx + 1)))
+      );
+    }).filter(Boolean);
+  }
+
+  /* 17号不动产与瑞士契约对象 -> 标准元组转换器 */
+  function toEstateTupleList(arr) {
+    if (!Array.isArray(arr)) return Array.of();
+    return arr.map(function(it, idx) {
+      if (Array.isArray(it) && it.length >= 5) return it;
+      if (!it || typeof it !== "object") return null;
+      const rentVal = parseInt(String(it.rentNum || it.income || it.rent || it.val || 180000).replace(/[^0-9]/g, ""), 10) || (160000 + idx * 40000);
+      const normRent = rentVal < 1000 ? rentVal * 1000 : rentVal;
+      return Array.of(
+        String(it.id || ("e" + (idx + 1))),
+        String(it.name || it.title || "全球核心传世不动产"),
+        String(it.desc || it.sub || it.loc || "全款确权核心物业，随时收租划转"),
+        normRent,
+        String(it.icon || it.emoji || "🏰"),
+        Boolean(it.owned || it.confirmed)
+      );
+    }).filter(Boolean);
+  }
+
+  function toSecretTupleList(arr, cName, uName) {
+    if (!Array.isArray(arr)) return Array.of();
+    return arr.map(function(it, idx) {
+      if (Array.isArray(it) && it.length >= 4) return it;
+      if (!it || typeof it !== "object") return null;
+      return Array.of(
+        String(it.id || ("s" + (idx + 1))),
+        String(it.title || it.name || ("📜 绝密附卷 0" + (idx + 1) + " ·《不可撤销忠诚契约》")),
+        String(it.surface || it.sub || "表面：瑞士公证处加密备忘录（按指纹180°翻转破译底卷）"),
+        String(it.body || it.desc || it.text || it.content || (cName + " 自愿将名下全部资产第一顺位受益人永久锁定为 " + uName + "。"))
+      );
+    }).filter(Boolean);
+  }
+
+  function normalizeWechatMsg(m, idx, cName, uName) {
+    if (typeof m === "string") return { id: idx + 1, who: "char", t: m, text: m };
+    if (!m || typeof m !== "object") return { id: idx + 1, who: "char", t: "…", text: "…" };
+
+    const txt = String(m.t || m.txt || m.text || m.msg || m.content || m.body || m.say || m.message || m.line || m.words || m.desc || m.sys || "");
+    const tr = m.tr || m.trans || m.cn || m.zh || "";
+    const fullTxt = tr ? attachTransHtml(txt, tr, "#07C160") : txt;
+    const rawType = String(m.type || m.msgType || m.kind || "").toLowerCase();
+    const rawWho = String(m.who || m.from || m.sender || m.speaker || m.role || m.author || m.user || m.u || m.name || "").trim();
+
+    if (rawType === "sys" || rawType === "system" || rawType === "tip" || /^(sys|system|系统|提示)$/i.test(rawWho) || m.sys) {
+      return { id: idx + 1, type: "sys", t: txt || "系统提示" };
+    }
+
+    const isMe = m.isMe === true || /^(me|user|self|my|player|我|女主)$/i.test(rawWho) || (Boolean(uName) && rawWho === uName);
+    const copy = { id: idx + 1, who: isMe ? "me" : "char", stk: m.stk || "" };
+
+    if (m.quote || m.reply || m.replyTo) {
+      const q = m.quote || m.reply || m.replyTo;
+      copy.quote = (typeof q === "object") ? ((q.u || q.name || cName) + "：" + (q.t || q.txt || q.text || q.content || "")) : String(q);
+    }
+
+    if (m.voice || m.audio || rawType === "voice" || rawType === "audio") {
+      const vObj = (typeof (m.voice || m.audio) === "object") ? (m.voice || m.audio) : null;
+      const vStr = (typeof (m.voice || m.audio) === "string") ? String(m.voice || m.audio) : "";
+      const isShortDur = vStr.length > 0 && vStr.length <= 10 && /\d/.test(vStr);
+      copy.voice = {
+        dur: (vObj && (vObj.dur || vObj.duration || vObj.len || vObj.time)) || (isShortDur ? vStr : (m.dur || m.duration || "0:08")),
+        stt: (vObj && (vObj.stt || vObj.text || vObj.txt || vObj.content || vObj.trans)) || (!isShortDur && vStr ? vStr : "") || m.stt || txt || "【语音转文字】低沉温柔的贴耳语音"
+      };
+      return copy;
+    }
+
+    if (m.pwdRed || rawType === "pwdred" || rawType === "red" || rawType === "redpacket" || m.red || m.redPacket) {
+      const rSrc = m.pwdRed || m.red || m.redPacket;
+      const rObj = (typeof rSrc === "object") ? rSrc : {};
+      copy.pwdRed = {
+        pwd: String(rObj.pwd || rObj.password || rObj.cmd || rObj.title || rObj.note || (typeof rSrc === "string" ? rSrc : "") || txt || ("想" + cName + "了")),
+        amt: String(rObj.amt || rObj.amount || rObj.total || rObj.money || m.amt || m.amount || "8,888").replace(/^¥\s*/, ""),
+        opened: Boolean(rObj.opened || rObj.claimed)
+      };
+      return copy;
+    }
+
+    if (m.pay || m.transfer || rawType === "pay" || rawType === "transfer") {
+      const pSrc = m.pay || m.transfer;
+      const pObj = (typeof pSrc === "object") ? pSrc : {};
+      const rawAmt = pObj.amt || pObj.amount || pObj.money || pObj.price || (typeof pSrc !== "object" ? pSrc : "") || m.amt || m.amount || "52,000.00";
+      copy.pay = {
+        amt: String(rawAmt).replace(/^¥\s*/, ""),
+        note: String(pObj.note || pObj.memo || pObj.desc || pObj.title || pObj.txt || txt || "专属零花钱转账"),
+        claimed: Boolean(pObj.claimed || pObj.status === 1)
+      };
+      return copy;
+    }
+
+    if (m.card || rawType === "card") {
+      const cObj = (typeof m.card === "object") ? m.card : {};
+      copy.card = {
+        title: String(cObj.title || cObj.name || (typeof m.card === "string" ? m.card : "") || txt || "黑金无限亲密付副卡"),
+        limit: String(cObj.limit || cObj.amt || "无限额度"),
+        bound: Boolean(cObj.bound)
+      };
+      return copy;
+    }
+
+    if (m.live || m.photo || m.image || rawType === "live" || rawType === "image" || rawType === "photo") {
+      const lSrc = m.live || m.photo || m.image;
+      const lObj = (typeof lSrc === "object") ? lSrc : null;
+      const cov = (lObj ? (lObj.cover || lObj.scene || lObj.front || lObj.static || lObj.title || lObj.desc || lObj.txt) : String(lSrc || "")) || txt || "📸 [实况照片静态帧]";
+      const mot = (lObj ? (lObj.motion || lObj.act || lObj.dynamic || lObj.dyn || lObj.play || lObj.detail || lObj.secret || lObj.desc || cov) : (txt && txt !== cov ? txt : cov));
+      copy.live = { cover: cov, motion: mot, scene: cov };
+      return copy;
+    }
+
+    if (m.ink || m.secret || rawType === "ink" || rawType === "secret") {
+      const iSrc = m.ink || m.secret;
+      copy.ink = (typeof iSrc === "string" ? iSrc : txt) || "藏在隐形墨水里的真心话";
+      return copy;
+    }
+
+    if (m.loc || m.location || rawType === "loc" || rawType === "location") {
+      copy.loc = true;
+      return copy;
+    }
+
+    copy.t = fullTxt || "…";
+    copy.text = copy.t;
+    return copy;
+  }
+
+  function normalizeData(D) {
+    if (!D || D.__hubV11Done) return D;
+    D.__hubV11Done = true;
+    const id = +(D.appId || 1);
+    const cName = D.charName || "他", uName = D.userName || "我";
+    D.charName = cName; D.userName = uName;
+    D.chips = D.chips || D.QuickCapsules || Array.of();
+    D.charTime = D.charTime || extractClock(D.charCity, "22:30");
+    D.userTime = D.userTime || extractClock(D.userCity, D.charTime);
+
+    if (id === 1) {
+      D.footprints = D.footprints || D.visitors || Array.of(
+        { time: "刚刚 (停留10分钟)", act: "反复点开你的最新照片放大查看，顺手把你设为了置顶特别关心" },
+        { time: "25分钟前", act: "翻看你过往动态，逐一排查评论区里出现的陌生互动名单" }
+      );
+      const rawPosts = pickArray(D, Array.of("posts", "moments", "feeds", "list", "items"), true);
+      D.posts = rawPosts.map(function(p, idx) {
+        const cmts = (p.cmts || p.comments || p.replies || Array.of()).map(function(c) {
+          if (typeof c === "string") return { u: "好友", r: "", t: c };
+          const cTxt = c.t || c.txt || c.text || c.content || c.body || "❤️";
+          return { u: c.u || c.user || c.author || c.n || "好友", r: c.r || c.replyTo || "", t: attachTransHtml(cTxt, c.tr || c.trans || c.cn || "", "#576B95") };
+        });
+        let pol = p.polaroid;
+        if (typeof pol === "string" || (!pol && (p.polaroidBack || p.back))) {
+          pol = { scene: typeof pol === "string" ? pol : "📸 定格瞬间", back: p.polaroidBack || p.back || ("—— " + cName) };
+        }
+        return Object.assign({}, p, {
+          id: idx + 1, who: p.who || (p.isChar ? "char" : (p.name === uName ? "user" : "npc")),
+          name: p.name || p.user || p.author || (p.isChar ? cName : "好友"),
+          text: attachTransHtml(p.text || p.body || p.content || p.desc || p.txt || p.t || "", p.tr || p.trans || "", "#576B95"),
+          revoked: p.revoked || p.recalled || p.recalledComment || "", polaroid: pol || null,
+          likes: (Array.isArray(p.likes) && p.likes.length) ? p.likes : Array.of(cName, "共同死党", "头号闺蜜"), cmts: cmts
+        });
+      });
+    } else if (id === 2) {
+      if (D.momoRadar && typeof D.momoRadar === "object") {
+        D.momoRadar = Object.assign({
+          id: "momo_priv01",
+          bio: "家有小祖宗 · 勿扰",
+          zoomCnt: 36,
+          folderName: "🔒 哄" + uName + "开心备忘录",
+          savedTitles: Array.of("《冬天女孩子手脚冰凉暖身甜汤全集》", "《把女朋友惹生气后的100种顺毛姿势》"),
+          searches: Array.of("怎么趁女朋友睡熟量准无名指戒圈", "女朋友夸别人帅怎么不动声色吃醋")
+        }, D.momoRadar);
+        if (!Array.isArray(D.momoRadar.savedTitles)) D.momoRadar.savedTitles = Array.of();
+        if (!Array.isArray(D.momoRadar.searches)) D.momoRadar.searches = Array.of();
+      }
+      const rawNotes = pickArray(D, Array.of("notes", "posts", "feeds", "cards", "list", "items"), false);
+      D.notes = rawNotes.map(function(n, idx) {
+        return Object.assign({}, n, {
+          id: idx + 1, author: n.author || n.user || n.u || uName, desc: n.desc || n.body || n.content || n.text || "", likes: n.likes || "3.8w",
+          cmts: (n.cmts || n.comments || n.replies || Array.of()).map(function(c, ci) {
+            if (typeof c === "string") return { id: ci + 1, u: "小红薯", isMomo: false, lk: 360, ip: "同城", t: c };
+            const cTxt = c.t || c.txt || c.text || c.content || "太好磕了！！";
+            return { id: ci + 1, u: c.u || c.user || c.author || c.n || "小红薯", isMomo: !!(c.isMomo || c.isChar), lk: Number(c.lk || c.likes) || (360 + ci * 90), ip: c.ip || "同城", t: attachTransHtml(cTxt, c.tr || c.trans || "", "#FF2442") };
+          })
+        });
+      });
+      const rawDms = pickArray(D, Array.of("dms", "messages", "msgs", "chats"), false);
+      D.dms = rawDms.length ? rawDms.map(function(m, i) {
+        return Object.assign({}, m, { id: i + 1, from: (m.from === "me" || m.who === "me" || m.who === "user") ? "me" : (m.from || m.u || m.user || "momo"), txt: m.txt || m.t || m.text || m.msg || m.content || "" });
+      }) : Array.of({ id: 1, from: D.momoName || "momo (他的潜水小号)", time: "刚刚", txt: "刚看到你发的新笔记了……外头风大记得穿好外套。" });
+    } else if (id === 3) {
+      D.trends = (D.trends || D.hotList || Array.of()).map(function(t, i) {
+        return Object.assign({ rank: i + 1, topic: t.topic || t.title || "#实时热议#", heat: t.heat || "350.2万", tag: t.tag || "热", tc: t.tc || "#FF2D55" }, t);
+      });
+      const rawFeeds = pickArray(D, Array.of("feeds", "posts", "weibos", "blogs", "list", "items"), false);
+      D.feeds = rawFeeds.map(function(f, idx) {
+        const lkNum = parseInt(String(f.lk || f.likes || 36800).replace(/[^0-9]/g, ""), 10) || 36800;
+        return Object.assign({}, f, {
+          id: idx + 1, user: f.user || f.author || f.name || "认证大V", text: f.text || f.body || f.content || "", lk: lkNum, likes: lkNum,
+          rp: parseInt(String(f.rp || f.reposts || 4200).replace(/[^0-9]/g, ""), 10) || 4200,
+          cmts: (f.cmts || f.comments || f.replies || Array.of()).map(function(c) {
+            if (typeof c === "string") return { u: "网友", ip: "同城", lk: 520, t: c, sub: Array.of() };
+            const rawSub = Array.isArray(c.sub) ? c.sub : (c.sub ? Array.of(c.sub) : Array.of());
+            const cleanSub = rawSub.map(function(s) {
+              return (s && typeof s === "object") ? ((s.u || s.user || s.n || "回复") + "：" + (s.t || s.txt || s.text || s.content || "")) : String(s || "");
+            }).filter(Boolean);
+            const cTxt = c.t || c.txt || c.text || c.content || "前排！！";
+            return { u: c.u || c.user || c.n || "网友", ip: c.ip || "同城", lk: Number(c.lk || c.likes) || 680, t: attachTransHtml(cTxt, c.tr || c.trans || "", "#FF8200"), sub: cleanSub };
+          })
+        });
+      });
+    } else if (id === 4) {
+      const rawTweets = pickArray(D, Array.of("tweets", "posts", "feeds", "list", "items"), true);
+      D.tweets = rawTweets.map(function(t, idx) {
+        const rawTab = String(t.tab || "").toLowerCase();
+        const normTab = (rawTab.includes("follow") || idx % 3 === 2) ? "follow" : "for";
+
+        let normQuote = null;
+        if (typeof t.quote === "string" && t.quote.trim()) {
+          const qStr = t.quote.trim();
+          const qMatch = qStr.match(/^(@?[A-Za-z0-9_.\u4e00-\u9fa5\s]{1,28})\s*[:：]\s*([\s\S]+)$/);
+          if (qMatch) {
+            const qHead = qMatch.at(1).trim();
+            normQuote = {
+              name: qHead.startsWith("@") ? qHead.slice(1) : qHead,
+              handle: qHead.startsWith("@") ? qHead : ("@" + qHead.replace(/\s+/g, "_").toLowerCase()),
+              txt: attachTransHtml(qMatch.at(2).trim(), t.quoteTr || t.quoteTrans || "", "#1D9BF0")
+            };
+          } else {
+            normQuote = { name: "Quoted Post", handle: "@insider_feed", txt: attachTransHtml(qStr, t.quoteTr || "", "#1D9BF0") };
+          }
+        } else if (t.quote && typeof t.quote === "object") {
+          const qRaw = String(t.quote.txt || t.quote.t || t.quote.text || t.quote.raw || t.quote.content || t.quote.body || "");
+          const qTr = t.quote.tr || t.quote.trans || t.quote.cn || t.quote.zh || "";
+          normQuote = {
+            name: String(t.quote.name || t.quote.n || t.quote.user || t.quote.u || t.quote.author || "Quoted Post"),
+            handle: String(t.quote.handle || t.quote.h || "@quoted"),
+            txt: attachTransHtml(qRaw, qTr, "#1D9BF0")
+          };
+        }
+
+        const normCmts = (t.cmts || t.comments || t.replies || Array.of()).map(function(c) {
+          if (typeof c === "string") return { n: "Global Netizen", h: "@user", t: attachTransHtml(c, "", "#1D9BF0"), isCatch: false, isAlt: false };
+          if (!c || typeof c !== "object") return null;
+          const rawCmtTxt = String(c.t || c.txt || c.text || c.content || c.body || c.msg || c.reply || "🔥");
+          const cmtTr = c.tr || c.trans || c.cn || c.zh || "";
+          return {
+            n: String(c.n || c.name || c.u || c.user || c.author || c.sender || "User"),
+            h: String(c.h || c.handle || c.id || "@user"),
+            t: attachTransHtml(rawCmtTxt, cmtTr, "#1D9BF0"),
+            isCatch: !!(c.isCatch || c.isChar),
+            isAlt: !!c.isAlt
+          };
+        }).filter(Boolean);
+
+        return Object.assign({}, t, {
+          id: idx + 1, tab: normTab,
+          name: t.name || t.user || (t.isChar ? cName : "Global Insider"),
+          handle: t.handle || (t.isChar ? (D.charHandle || "@official_him") : "@insider_news"),
+          raw: t.raw || t.rawText || t.text || t.content || "",
+          text: t.text || t.rawText || t.raw || t.content || "",
+          trans: t.trans || t.transText || t.tr || "",
+          quote: normQuote,
+          lk: parseInt(String(t.lk || t.likes || 52000).replace(/[^0-9]/g, ""), 10) || 52000,
+          rp: parseInt(String(t.rp || t.retweets || 6400).replace(/[^0-9]/g, ""), 10) || 6400,
+          cmts: normCmts
+        });
+      });
+    } else if (id === 5) {
+      if (Array.isArray(D.posts)) {
+        D.posts.forEach(function(p) {
+          if (p.tr || p.trans) p.cap = attachTransHtml(p.cap || p.text || "", p.tr || p.trans, "#E1306C");
+          if (Array.isArray(p.cmts || p.comments)) {
+            p.cmts = (p.cmts || p.comments).map(function(c) {
+              if (typeof c === "string") return { u: "user", t: c };
+              const ct = c.t || c.txt || c.text || c.content || "❤️";
+              return Object.assign({}, c, { t: attachTransHtml(ct, c.tr || c.trans || c.cn || "", "#E1306C") });
+            });
+          }
+        });
+      }
+    } else if (id === 7) {
+      D.wvPosts = pickArray(D, Array.of("wvPosts", "artistPosts", "posts", "feeds"), false).map(function(p, idx) {
+        const pTxt = p.text || p.body || p.content || "";
+        return Object.assign({}, p, {
+          id: idx + 1, author: p.author || p.user || cName,
+          text: attachTransHtml(pTxt, p.tr || p.trans || p.cn || "", "#00C7AE"),
+          likes: Number(p.likes || p.lk) || 88000,
+          cmts: (p.cmts || p.comments || p.replies || Array.of()).map(function(c) {
+            if (typeof c === "string") return { u: "粉丝", isRep: false, t: c };
+            const ct = c.t || c.txt || c.text || c.content || "❤️";
+            return { u: c.u || c.user || c.n || "粉丝", isRep: !!(c.isRep || c.isChar), t: attachTransHtml(ct, c.tr || c.trans || c.cn || "", "#00C7AE") };
+          })
+        });
+      });
+      D.bubbles = pickArray(D, Array.of("bubbles", "bubbleMsgs", "dms", "msgs", "messages", "chats", "chatLogs"), false).map(function(b) {
+        const bt = b.txt || b.t || b.text || b.msg || b.content || "";
+        return Object.assign({}, b, {
+          from: (b.from === "me" || b.who === "me" || b.who === "user") ? "me" : "char",
+          txt: attachTransHtml(bt, b.tr || b.trans || b.cn || "", "#8B5CF6")
+        });
+      });
+      if (Array.isArray(D.moments)) {
+        D.moments = D.moments.map(function(m, i) {
+          return Object.assign({ id: i + 1, tag: m.tag || "24h动态", txt: m.txt || m.text || m.t || m.desc || "" }, m);
+        });
+      }
+      if (Array.isArray(D.myCards)) {
+        D.myCards = D.myCards.map(function(c, i) {
+          return Object.assign({
+            id: i + 1,
+            lv: c.lv || c.level || c.tag || "SSR · 典藏小卡",
+            em: c.em || c.icon || c.emoji || "💜",
+            tit: c.tit || c.title || c.name || ("典藏小卡 #" + (i + 1)),
+            back: c.back || c.sign || c.desc || c.secret || ("✒️ 背面亲签：只属于你一个人的偏爱。 —— " + cName)
+          }, c, { id: i + 1 });
+        });
+      }
+      if (Array.isArray(D.jealousLogs)) {
+        D.jealousLogs = D.jealousLogs.map(function(jl, i) {
+          return Object.assign({
+            side: jl.side || (i % 2 === 0 ? "left" : "right"),
+            app: jl.app || jl.title || (i % 2 === 0 ? "📱 公开冲浪监测" : ("🖤 " + cName + "私人号醋意雷达")),
+            txt: jl.txt || jl.text || jl.t || jl.desc || jl.content || ""
+          }, jl);
+        });
+      }
+    } else if (id === 10) {
+      const broFallback = pickArray(D, Array.of("broMsgs", "groupMsgs", "msgs", "messages", "chats", "chatLogs"), false);
+      if (broFallback.length && !D.broGroup) D.broGroup = { name: D.groupName || "死党无内鬼私密群 (5)", revokedSecret: D.revokedSecret || D.recalledSecret, msgs: broFallback };
+      if (D.recalledSecret && !D.revokedSecret) D.revokedSecret = D.recalledSecret;
+      if (Array.isArray(D.famMsgs) && !D.famGroup) D.famGroup = { name: "相亲相爱一家人 (8)", msgs: D.famMsgs };
+      Array.of(D.broGroup, D.famGroup).forEach(function(g) {
+        if (g && Array.isArray(g.msgs)) {
+          g.msgs.forEach(function(m) {
+            m.who = (m.who === "char" || m.isChar || m.name === cName) ? "char" : (m.who === "sys" || m.type === "sys" ? "sys" : "other");
+            const mt = m.t || m.txt || m.text || m.msg || m.content || m.body || "";
+            m.t = attachTransHtml(mt, m.tr || m.trans || "", "#07C160");
+            if (m.red && typeof m.red === "object") {
+              g.redPacket = Object.assign({ title: m.red.title || m.red.note || "专属封口费红包", total: m.red.total || m.red.amt || "8,888", myTake: m.red.myTake || "6,666", list: Array.of("死党A：抢到 1,222 元", "死党B：抢到 1,000 元") }, g.redPacket || {});
+              m.red = true;
+            }
+          });
+        }
+      });
+    } else if (id === 11) {
+      if (typeof D.distKm === "string") {
+        const parsedKm = parseFloat(D.distKm.replace(/[^0-9.]/g, ""));
+        D.distKm = isNaN(parsedKm) ? 1.2 : parsedKm;
+      }
+      if (typeof D.callScene === "string") {
+        D.callScene = { desc: D.callScene, line: "“怎么突然打视频查岗？乖，忙完手头这一句就过来抱你。”" };
+      } else if (D.callScene && typeof D.callScene === "object") {
+        D.callScene = {
+          desc: D.callScene.desc || D.callScene.scene || D.callScene.text || "视频1秒接通，昏暗微光映着他立体深邃的眉眼：",
+          line: D.callScene.line || D.callScene.voice || D.callScene.say || "“怎么突然打视频查岗？放心，马上就到你身边了。”"
+        };
+      }
+      const rawMsgs = pickArray(D, Array.of(
+        "msgs", "messages", "chats", "chatLogs", "chatList", "dms", "bubbles",
+        "wechat", "wechatMsgs", "dialogues", "dialogs", "records", "history", "msgList", "list", "items"
+      ), true);
+      D.msgs = rawMsgs.length ? rawMsgs.map(function(m, idx) {
+        return normalizeWechatMsg(m, idx, cName, uName);
+      }) : Array.of(
+        { id: 1, type: "sys", t: "🐾 你拍了拍「" + cName + "」" + (D.patSuffix || "的掌心") },
+        { id: 2, who: "char", t: "刚忙完拿起手机就看见你的消息了，今天有没有乖乖吃饭？" },
+        { id: 3, who: "me", t: "在等你回来嘛~" },
+        { id: 4, who: "char", pay: { amt: "52,000.00", note: "乖巧等我的零花钱", claimed: false } },
+        { id: 5, who: "char", ink: "其实刚才开会走神了好几次，满脑子都是你。" },
+        { id: 6, who: "char", voice: { dur: "0:07", stt: "【语音转文字】外头起风了别出门，我已经往你那边赶了，等我抱你。" } }
+      );
+    } else if (id === 12) {
+      const upPts = "40,48,55,63,72,84,95".split(",").map(Number), dnPts = "92,76,58,41,25,14,6".split(",").map(Number);
+      if (Array.isArray(D.markets)) D.markets.forEach(function(mk) { if (!Array.isArray(mk.pts) || mk.pts.length < 3) mk.pts = (mk.chg >= 0 ? upPts : dnPts); });
+      if (Array.isArray(D.articles)) D.articles.forEach(function(a, i) {
+        a.id = i + 1; a.body = a.body || a.content || a.text || "";
+        a.cmts = (a.cmts || a.comments || a.replies || Array.of()).map(function(c) { return { u: c.u || c.user || "读者", t: c.t || c.txt || c.text || c.content || "已阅" }; });
+      });
+      if (Array.isArray(D.timeline)) D.timeline = D.timeline.map(function(tl, idx) {
+        const tm = tl.time || tl.tm || tl.date || ("阶段 0" + (idx + 1));
+        const pub = tl.pub || tl.surf || tl.surface || tl.title || tl.tit || tl.t || tl.evt || tl.head || "关键线索节点";
+        const sec = tl.secret || tl.sec || tl.hid || tl.hidden || tl.truth || tl.desc || tl.detail || tl.d || tl.sub || tl.txt || tl.body || pub;
+        return Object.assign({}, tl, { id: idx + 1, time: tm, tm: tm, date: tm, title: pub, tit: pub, t: pub, pub: pub, surf: pub, surface: pub, evt: pub, head: pub, secret: sec, sec: sec, hid: sec, hidden: sec, truth: sec, desc: sec, detail: sec, d: sec, sub: sec, txt: sec, body: sec });
+      });
+    } else if (id === 13 || id === 14) {
+      if (D.customFoods) D.customFoods = toShopTupleList(D.customFoods, "cf", "soup", "🍲");
+      if (D.customSecrets) D.customSecrets = toShopTupleList(D.customSecrets, "cs", "lube", "🌹");
+      if (D.customGoods) D.customGoods = toShopTupleList(D.customGoods, "cg", "bag", "💎");
+    } else if (id === 15) {
+      if (D.lots || D.customLots) D.lots = toAuctionTupleList(D.lots || D.customLots);
+      if (Array.isArray(D.audioClips)) {
+        D.audioClips = D.audioClips.map(function(ac, idx) {
+          const aTxt = attachTransHtml(ac.text || ac.txt || ac.t || ac.body || ac.content || ac.desc || "", ac.tr || ac.trans || "", "#D4AC63");
+          const baseTit = ac.title || ac.name || ("📞 0" + (idx + 1) + " · 01号包厢专线内录");
+          return Object.assign({}, ac, {
+            id: String(ac.id || ("ac" + (idx + 1))),
+            title: (ac.time && !String(baseTit).includes(ac.time)) ? (baseTit + " · " + ac.time) : baseTit,
+            dur: String(ac.dur || ac.duration || "00:18"),
+            text: aTxt,
+            txt: aTxt
+          });
+        });
+      }
+    } else if (id === 17) {
+      if (D.estates) D.estates = toEstateTupleList(D.estates);
+      if (D.secrets) D.secrets = toSecretTupleList(D.secrets, cName, uName);
+    } else if (id === 18) {
+      D.userNotes = D.userNotes || D.userMemos || Array.of();
+      if (Array.isArray(D.charDiaries) && D.charDiaries.length > 0 && !Array.isArray(D.charDiaries.at(0))) {
+        delete D.charDiaries;
+      }
+    } else if (id === 24) {
+      if (Array.isArray(D.bagItems) && D.bagItems.length > 0) {
+        const first = D.bagItems.at(0);
+        if (!first || !first.zone || !first.uv) delete D.bagItems;
+      }
+    } else if (id === 32) {
+      if (Array.isArray(D.capsules)) {
+        D.capsules = D.capsules.map(function(cp, idx) {
+          const cBody = attachTransHtml(cp.body || cp.text || cp.txt || cp.content || cp.desc || "", cp.tr || cp.trans || "", "#D97706");
+          const rawDate = cp.tag || cp.date || cp.time || "心动封存时刻";
+          const cTag = String(rawDate).includes("封存") ? String(rawDate) : ("封存于 · " + rawDate);
+          const isOpen = (cp.open !== undefined) ? Boolean(cp.open) : Boolean(cp.unlocked);
+          return Object.assign({}, cp, {
+            id: String(cp.id || ("cp" + (idx + 1))),
+            tag: cTag, date: cTag,
+            title: String(cp.title || cp.tit || ("⏳ 0" + (idx + 1) + "号时间胶囊")),
+            open: isOpen, unlocked: isOpen,
+            body: cBody, text: cBody, txt: cBody
+          });
+        });
+      }
+    } else if (id === 35) {
+      if (Array.isArray(D.giftBoxes)) {
+        D.giftBoxes = D.giftBoxes.map(function(bx, idx) {
+          const cardTxt = bx.card || bx.note || bx.letter || bx.msg || bx.desc || ("“看到它的第一秒就觉得衬你。 —— " + cName + "”");
+          const itemTxt = bx.item || bx.name || bx.gift || bx.content || bx.title || "高定孤品礼赠";
+          return Object.assign({
+            id: String(bx.id || ("bx" + (idx + 1))),
+            icon: bx.icon || bx.emoji || "🎁",
+            title: bx.title || bx.name || ("0" + (idx + 1) + " · 专属高定礼盒"),
+            ribbon: bx.ribbon || "高定双面真丝缎带 + 专属火漆印章扣",
+            scent: bx.scent || ("清冽雪松木质调混着 " + cName + " 怀里的气息"),
+            card: cardTxt, item: itemTxt,
+            react: bx.react || bx.reply || ("你试戴后拍照发过去，" + cName + " 秒回：“尺码分毫不差，果然天生该归我宠着。”")
+          }, bx);
+        });
+      }
+      if (Array.isArray(D.relics)) {
+        D.relics = D.relics.map(function(rl, idx) {
+          const stTxt = rl.story || rl.desc || rl.text || rl.txt || rl.body || "被他郑重珍藏在私人保险柜最顶格的心动信物。";
+          return Object.assign({
+            no: rl.no || ("NO.0" + (idx + 1)),
+            icon: rl.icon || rl.emoji || "💍",
+            name: rl.name || rl.title || "定情信物",
+            date: rl.date || rl.time || "珍藏印记",
+            story: stTxt
+          }, rl, { story: stTxt });
+        });
+      }
+    } else if (id === 36) {
+      if (Array.isArray(D.voiceDrafts)) {
+        D.voiceDrafts = D.voiceDrafts.map(function(vd, idx) {
+          const voiceTxt = vd.txt || vd.text || vd.body || vd.content || vd.t || vd._txt || "";
+          const reactTxt = vd.react || vd.shame || vd.reply || vd.res || vd.reaction || vd._react || ("听到手机公放出这段录音，" + cName + " 耳根微红伸手按住了你的屏幕。");
+          const tmTxt = (vd.tag && vd.time && !String(vd.time).includes(vd.tag)) ? (vd.time + " · " + vd.tag) : (vd.time || "凌晨未发送草稿");
+          return Object.assign({}, vd, { id: vd.id || ("vd" + (idx + 1)), time: tmTxt, dur: vd.dur || "0:42", bpm: vd.bpm || ((122 + (idx * 6) % 22) + " BPM"), txt: attachTransHtml(voiceTxt, vd.tr || vd.trans || "", "#A855F7"), text: voiceTxt, react: reactTxt });
+        });
+      }
+      if (Array.isArray(D.recorderFiles)) {
+        D.recorderFiles = D.recorderFiles.map(function(rf, idx) {
+          const dTxt = rf.txt || rf.text || rf.desc || rf.body || rf.content || "";
+          return Object.assign({ id: "rf" + (idx + 1), txt: dTxt, desc: dTxt, text: dTxt }, rf);
+        });
+      }
+      if (Array.isArray(D.noiseClips)) {
+        D.noiseClips = D.noiseClips.map(function(nc, idx) {
+          const sTxt = nc.secret || nc.hidden || nc.clear || nc.txt || nc.text || "";
+          return Object.assign({ id: "nc" + (idx + 1), secret: sTxt, hidden: sTxt, txt: sTxt }, nc);
+        });
+      }
+    }
+    return D;
+  }
+
+  function attachApp01Hooks(P, D) {
+    const timer = setInterval(function() {
+      if (!window.M1) return;
+      clearInterval(timer);
+      window.M1.toggleLike = function(pid) {
+        const p = (D.posts || Array.of()).find(function(x) { return x.id == pid; });
+        if (!p) return;
+        p.likes = p.likes || Array.of();
+        const u = D.userName || "我", idx = p.likes.indexOf(u);
+        if (idx === -1) {
+          p.likes.unshift(u); P.vibrate(18); P.burst("❤️", "rise", 8); P.toast("❤️ 已点赞！");
+          P.log("在朋友圈给「" + (p.who === "char" ? D.charName : (p.name || u)) + "」的动态点了赞");
+        } else { p.likes.splice(idx, 1); P.vibrate(10); P.toast("已取消点赞"); }
+        const curOn = document.querySelector(".m1-fbar .on"), tTxt = curOn ? curOn.textContent : "";
+        window.M1.setTab(tTxt.includes("只看") ? "char" : (tTxt.includes("仅我") ? "only" : (tTxt.includes("相册") ? "me" : "all")));
+      };
+      function bindLikes() {
+        document.querySelectorAll(".m1-row").forEach(function(row) {
+          const cmtBtn = row.querySelector("button.m1-btn[onclick*='M1.cmt']");
+          if (!cmtBtn) return;
+          const m = (cmtBtn.getAttribute("onclick") || "").match(/M1\.cmt\(([^)]+)\)/);
+          if (!m) return;
+          const pid = m.at(1), p = (D.posts || Array.of()).find(function(x) { return x.id == pid; });
+          if (!p) return;
+          const liked = (p.likes || Array.of()).includes(D.userName || "我");
+          const lkLine = row.querySelector(".m1-lkline");
+          if (lkLine && !lkLine.dataset.bound) {
+            lkLine.dataset.bound = "1"; lkLine.style.cursor = "pointer";
+            lkLine.onclick = function() { window.M1.toggleLike(pid); setTimeout(bindLikes, 30); };
+          }
+          const metaBox = row.querySelector(".m1-meta > div");
+          if (metaBox && !metaBox.querySelector(".m1-like-pill")) {
+            const btn = document.createElement("span");
+            btn.className = "m1-like-pill";
+            btn.style.cssText = "padding:2px 8px;border-radius:6px;cursor:pointer;font-size:10.5px;font-weight:800;background:" + (liked ? "#FFE4E6" : "var(--sub)") + ";color:" + (liked ? "#E11D48" : "var(--lnk)");
+            btn.innerHTML = liked ? "❤️ 已赞" : "🤍 赞";
+            btn.onclick = function() { window.M1.toggleLike(pid); setTimeout(bindLikes, 30); };
+            metaBox.prepend(btn);
+          }
+        });
+      }
+      bindLikes();
+      P.stage().addEventListener("click", function() { setTimeout(bindLikes, 40); });
+    }, 70);
+  }
+
+  function attachApp03Hooks(P, D) {
+    const timer = setInterval(function() {
+      if (!window.WB) return;
+      clearInterval(timer);
+      const origLike = window.WB.like;
+      window.WB.like = function(fid) {
+        const f = (D.feeds || Array.of()).find(function(x) { return x.id == fid; });
+        if (f) {
+          const wasLiked = !!f.liked;
+          if (origLike) origLike(fid);
+          if (f.liked === wasLiked) f.liked = !wasLiked;
+          const delta = f.liked ? 1 : -1;
+          if (typeof f.lk === "number") f.lk += delta;
+          if (typeof f.likes === "number") f.likes += delta;
+        } else if (origLike) { origLike(fid); }
+        setTimeout(syncDom, 25);
+      };
+      function syncDom() {
+        document.querySelectorAll(".wb-card").forEach(function(card) {
+          const inp = card.querySelector("input[id^='wbc-']");
+          const fid = inp ? inp.id.replace("wbc-", "") : null;
+          const f = fid ? (D.feeds || Array.of()).find(function(x) { return x.id == fid; }) : null;
+          if (f) {
+            card.querySelectorAll("[onclick*='WB.like']").forEach(function(btn) {
+              btn.innerHTML = (f.liked ? "❤️ 已赞 " : "🤍 赞 ") + (f.lk || f.likes || 1);
+              if (f.liked) btn.style.color = "#FF2D55";
+            });
+          }
+        });
+      }
+      syncDom();
+      P.stage().addEventListener("click", function() { setTimeout(syncDom, 35); });
+    }, 70);
+  }
+
+  function loadFast(file, cb) {
+    let done = false;
+    function finish() { if (done) return; done = true; if (cb) cb(); }
+    const s1 = document.createElement("script");
+    s1.src = CDN_A + file + ".js"; s1.onload = finish;
+    const fbTimer = setTimeout(function() {
+      if (done) return;
+      const s2 = document.createElement("script"); s2.src = CDN_B + file + ".js"; s2.onload = finish; document.head.appendChild(s2);
+    }, 1800);
+    s1.onerror = function() {
+      clearTimeout(fbTimer); if (done) return;
+      const s2 = document.createElement("script"); s2.src = CDN_B + file + ".js"; s2.onload = finish; document.head.appendChild(s2);
+    };
+    document.head.appendChild(s1);
+  }
+
+  async function fetchTextFast(file) {
+    try { const r = await fetch(CDN_A + file + ".js"); if (r.ok) return await r.text(); } catch (e) {}
+    const r2 = await fetch(CDN_B + file + ".js"); return await r2.text();
+  }
+
+  async function loadRestoredPod(P, D, id, ns, file, pairStr) {
+    const pairIds = pairStr.split(",");
+    if (!Reflect.get(window, ns)) Reflect.set(window, ns, {});
+    const nsObj = Reflect.get(window, ns);
+    if (typeof Reflect.get(nsObj, String(id)) !== "function") {
+      try {
+        let code = await fetchTextFast(file);
+        if (file === "v5c") code = code.replace(/1993\s*格兰多纳/g, "传世珍藏 格兰多纳");
+        if (file === "v3b" && (D.charTaboo || D.userTaboo)) {
+          const pos = Math.max(0, code.indexOf("charTaboo")), seg = code.slice(pos, pos + 280);
+          if (/charTaboo\s*\|\|\s*\[/.test(seg) && !Array.isArray(D.charTaboo)) {
+            D.charTaboo = String(D.charTaboo).split(/[·,，；;]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+            D.userTaboo = String(D.userTaboo || "").split(/[·,，；;]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+          } else if (!/charTaboo\s*\|\|\s*\[/.test(seg) && Array.isArray(D.charTaboo)) {
+            D.charTaboo = D.charTaboo.join(" · "); D.userTaboo = (D.userTaboo || Array.of()).join(" · ");
+          }
+        }
+        const re = new RegExp("window\\." + ns + "\\s*=\\s*function", "g");
+        let idx = 0;
+        code = code.replace(re, function() { const k = pairIds.at(idx) || pairIds.at(0); idx += 1; return "window." + ns + '["' + k + '"] = function'; });
+        const sc = document.createElement("script"); sc.textContent = code; document.head.appendChild(sc);
+      } catch (e) {}
+    }
+    const fn = Reflect.get(Reflect.get(window, ns), String(id));
+    if (typeof fn === "function") fn(P, D);
+  }
+
+  window.PRISM_DEV = function(P, D) {
+    normalizeData(D);
+    updateTopEnvBar(D);
+    setTimeout(function() { updateTopEnvBar(D); }, 60);
+
+    const id = +(D.appId || 1);
+    if ((D.universalMode === true && id >= 38) || id >= 39 || id < 1) {
+      return renderInfinitePro(P, D);
+    }
+    if (id === 5 || id === 6 || id === 8 || id === 9) {
+      return loadFast("v12-pro", function() {
+        if (window.PRISM_PRO && typeof Reflect.get(window.PRISM_PRO, id) === "function") Reflect.get(window.PRISM_PRO, id)(P, D);
+      });
+    }
+    if (id <= 7) {
+      return loadFast("v1-router", function() {
+        if (id === 1) attachApp01Hooks(P, D);
+        if (id === 3) attachApp03Hooks(P, D);
+      });
+    }
+    if (id === 10 || id === 11) {
+      return loadFast("v2b");
+    }
+    if (id === 12) {
+      fetchTextFast("v2c").then(function(code) {
+        const tlKeys = Array.from(new Set((code.match(/\btl\.([a-zA-Z0-9_]+)/g) || Array.of()).map(function(x) { return x.slice(3); })));
+        (D.timeline || Array.of()).forEach(function(it) { tlKeys.forEach(function(k) { if (Reflect.get(it, k) === undefined) Reflect.set(it, k, it.secret || it.title || ""); }); });
+        loadFast("v2c");
+      }).catch(function() { loadFast("v2c"); });
+      return;
+    }
+    if (id <= 17) {
+      if (id === 16 && (D.charTaboo || D.userTaboo)) return loadRestoredPod(P, D, id, "PRISM_V3", "v3b", "15,16");
+      return loadFast("pod-3");
+    }
+    if (id <= 23) {
+      const v4Cfg = { "18":{f:"v4a",p:"18,19"}, "19":{f:"v4a",p:"18,19"}, "20":{f:"v4b",p:"20,21"}, "21":{f:"v4b",p:"20,21"}, "22":{f:"v4c",p:"22,23"}, "23":{f:"v4c",p:"22,23"} };
+      const c4 = Reflect.get(v4Cfg, String(id));
+      return loadRestoredPod(P, D, id, "PRISM_V4", c4.f, c4.p);
+    }
+    if (id <= 29) {
+      const v5Cfg = { "24":{f:"v5a",p:"24,25"}, "25":{f:"v5a",p:"24,25"}, "26":{f:"v5b",p:"26,27"}, "27":{f:"v5b",p:"26,27"}, "28":{f:"v5c",p:"28,29"}, "29":{f:"v5c",p:"28,29"} };
+      const c5 = Reflect.get(v5Cfg, String(id));
+      return loadRestoredPod(P, D, id, "PRISM_V5", c5.f, c5.p);
+    }
+    if (id <= 36) {
+      const v6Map = { "30":"v6a", "31":"v6a", "32":"v6b", "33":"v6b", "34":"v6c-clean", "35":"v6d", "36":"v6d" };
+      return loadFast(Reflect.get(v6Map, String(id)), function() {
+        if (window.PRISM_V6 && typeof Reflect.get(window.PRISM_V6, id) === "function") Reflect.get(window.PRISM_V6, id)(P, D);
+      });
+    }
+    if (id <= 38) {
+      const v7File = id === 38 ? "v7b-origin" : "v7a-dynamic";
+      return loadFast(v7File, function() {
+        if (window.PRISM_V7 && typeof Reflect.get(window.PRISM_V7, id) === "function") Reflect.get(window.PRISM_V7, id)(P, D);
+      });
+    }
+    return renderInfinitePro(P, D);
+  };
+
+  if (window.PrismOS && document.getElementById("prism-stage")) {
+    window.PRISM_DEV(window.PrismOS, window.PrismOS.data || window.PRISM_DATA || {});
+  }
+})();
