@@ -1,0 +1,859 @@
+(function() {
+  const CDN_A = "https://cdn.jsdelivr.net/gh/03090626m-byte/prism@main/";
+  const CDN_B = "https://fastly.jsdelivr.net/gh/03090626m-byte/prism@main/";
+
+  function toNum(v, fb) {
+    if (typeof v === "number" && !isNaN(v)) return Math.round(v);
+    const s = String(v === undefined || v === null ? "" : v).trim();
+    if (!s) return fb;
+    const n = parseFloat(s.replace(/[^0-9.-]/g, ""));
+    if (isNaN(n)) return fb;
+    return (/[万wW]/.test(s) && n < 10000) ? Math.round(n * 10000) : Math.round(n);
+  }
+  function toFloat(v, fb) {
+    if (typeof v === "number" && !isNaN(v)) return v;
+    const n = parseFloat(String(v === undefined || v === null ? "" : v).replace(/[^0-9.-]/g, ""));
+    return isNaN(n) ? fb : n;
+  }
+  function safeQuote(s) { return String(s || "").replace(/['"`]/g, "’"); }
+  function escAttr(s) { return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;"); }
+
+  function padToMin(arr, pool, minLen) {
+    const out = Array.isArray(arr) ? arr.slice() : Array.of();
+    let i = 0;
+    while (out.length < minLen && pool.length > 0) {
+      const it = pool.at(i % pool.length);
+      out.push(Array.isArray(it) ? it.slice() : (it && typeof it === "object" ? Object.assign({}, it) : it));
+      i += 1;
+    }
+    return out;
+  }
+
+  function toPlainStrList(arr) {
+    if (!Array.isArray(arr)) return Array.of();
+    return arr.map(function(it) {
+      if (typeof it === "string") return it;
+      if (it && typeof it === "object") {
+        const m = String(it.t || it.txt || it.text || it.line || it.title || it.name || it.city || it.content || it.body || "");
+        const tr = String(it.tr || it.trans || it.cn || it.zh || "").trim();
+        return (tr && !m.includes(tr)) ? (m + "\n[译] " + tr) : m;
+      }
+      return "";
+    }).filter(Boolean);
+  }
+
+  function normPollObj(p) {
+    if (!p || typeof p !== "object") return undefined;
+    const raw = Array.isArray(p.opts || p.options || p.items) ? (p.opts || p.options || p.items) : Array.of();
+    if (!raw.length) return undefined;
+    return {
+      q: String(p.q || p.question || p.title || "实时互动投票"),
+      opts: raw.map(function(o, i) {
+        return typeof o === "string" ? { t: o, n: 420 + i * 190 } : { t: String(o.t || o.txt || o.text || o.label || o.name || ("选项 " + (i + 1))), n: toNum(o.n !== undefined ? o.n : (o.num || o.count || o.votes), 420 + i * 190) };
+      })
+    };
+  }
+
+  function extractClock(str, fb) {
+    const s = String(str || "");
+    const m1 = s.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/); if (m1) return m1.at(0);
+    const m2 = s.match(/([子丑寅卯辰巳午未申酉戌亥]时(?:[一二三四]刻)?|[一二三四五]更)/); if (m2) return m2.at(0);
+    return fb;
+  }
+  function stripClock(str) {
+    return String(str || "").replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/g, "").replace(/([子丑寅卯辰巳午未申酉戌亥]时(?:[一二三四]刻)?|[一二三四五]更)/g, "").trim();
+  }
+
+  function updateTopEnvBar(D) {
+    const bar = document.querySelector(".p-env-bar"); if (!bar) return;
+    const cClock = D.charTime || extractClock(D.charCity, "22:30");
+    const uClock = D.userTime || extractClock(D.userCity, cClock);
+    const cLoc = stripClock(D.charCity) || ((D.charName || "他") + "所在空间");
+    const uLoc = stripClock(D.userCity) || ((D.userName || "我") + "所在空间");
+    bar.innerHTML = "<span>📍 " + cLoc + (D.charWeather ? (" · " + D.charWeather) : "") + " · " + cClock + "</span><span style=\"color:#B993FF;font-weight:900\">⇄</span><span>📍 " + uLoc + (D.userWeather ? (" · " + D.userWeather) : "") + " · " + uClock + "</span>";
+  }
+
+  function attachTransHtml(rawTxt, transTxt, color) {
+    const main = String(rawTxt || "");
+    let tr = String(transTxt || "").trim();
+    if (!tr) {
+      const sm = main.match(/^([\s\S]+?)\n+\s*(?:🌐\s*)?(?:\[译\]|【译】|译文[:：]|译[:：])\s*([\s\S]+)$/);
+      if (sm) return sm.at(1).trim() + `<div style="margin-top:4px;padding:4px 8px;border-radius:6px;background:rgba(29,155,240,.09);border-left:2.5px solid ${color || '#1D9BF0'};font-size:11px;line-height:1.45;opacity:.92">🌐 译：${sm.at(2).trim()}</div>`;
+      return main;
+    }
+    if (main.includes(tr)) return main;
+    tr = tr.replace(/^(?:🌐\s*)?(?:\[译\]|【译】|【Grok AI 译文】|译文[:：]|译[:：])\s*/, "");
+    return main + `<div style="margin-top:4px;padding:4px 8px;border-radius:6px;background:rgba(29,155,240,.09);border-left:2.5px solid ${color || '#1D9BF0'};font-size:11px;line-height:1.45;opacity:.92">🌐 译：${tr}</div>`;
+  }
+
+  function pickArray(D, keys, deep) {
+    for (let i = 0; i < keys.length; i++) {
+      const val = Reflect.get(D, keys.at(i));
+      if (Array.isArray(val) && val.length > 0) return val;
+    }
+    if (deep) {
+      const skip = /^(QuickCapsules|chips|tabs|hotWords|likes|charTaboo|userTaboo|footprints|trends|markets|env)$/;
+      const allK = Object.keys(D);
+      for (let j = 0; j < allK.length; j++) {
+        const k = allK.at(j); if (skip.test(k)) continue;
+        const v = Reflect.get(D, k);
+        if (Array.isArray(v) && v.length > 0 && (typeof v.at(0) === "object" || typeof v.at(0) === "string")) return v;
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          const sk = Object.keys(v);
+          for (let s = 0; s < sk.length; s++) {
+            const sv = Reflect.get(v, sk.at(s));
+            if (Array.isArray(sv) && sv.length > 0 && typeof sv.at(0) === "object") return sv;
+          }
+        }
+      }
+    }
+    return Array.of();
+  }
+
+  function renderInfinitePro(P, D) {
+    const cName = D.charName || "他", uName = D.userName || "我", accent = D.themeColor || "#8B5CF6";
+    const title = D.title || D.appTitle || D.appName || "PrismOS 专属全息衍生终端";
+    const subtitle = D.subtitle || D.appDesc || (cName + " ⇄ " + uName + " · 实时沉浸交互视界");
+    function buildItem(it, idx) {
+      if (typeof it === "string") return { name: "交互项目 #" + (idx + 1), tag: "✦ 焦点", desc: it, secret: "", unmasked: false, act: "✨ 触发互动", done: false, emoji: "✨", log: it, likes: 128, liked: false };
+      const nm = it.name || it.title || it.tit || ("交互项目 #" + (idx + 1)), ac = it.act || it.action || it.btn || "✨ 触发专属互动";
+      return { name: nm, tag: it.tag || it.badge || "✦ 实时焦点", desc: attachTransHtml(it.desc || it.body || it.text || it.content || "", it.tr || it.trans || "", accent), secret: it.secret || it.hidden || it.scratch || "", unmasked: false, act: ac, done: false, emoji: it.emoji || "✨", log: it.log || ("在【" + title + "】执行了「" + ac + "」— " + nm), likes: toNum(it.likes || it.lk, 128 + idx * 37), liked: false };
+    }
+    const fbInf = Array.of(
+      { name: cName + "为你预留的首席特权", tag: "👑 核心焦点", desc: "现场所有细节均按 " + uName + " 的喜好提前布置妥当。", secret: "背后批注：只想看她今晚开心的样子。", act: "✨ 开启专属体验", emoji: "✨" },
+      { name: "双人私享纪念档案", tag: "💎 独家典藏", desc: "记录此刻与 " + cName + " 共同解锁的心动瞬间。", secret: "已锁入他私人最高优先级备忘。", act: "💞 收入纪念册", emoji: "💞" },
+      { name: "贴身响应专属通道", tag: "🥂 即时待命", desc: "温热甜饮与外披已备好，随时听候调遣。", secret: "他特意叮嘱过温度必须刚刚好。", act: "🔔 呼叫他亲自过来", emoji: "🥂" },
+      { name: "暗格未公开手记", tag: "🔒 绝密心事", desc: "写满关于你每一处小习惯的随身卡片。", secret: "“万般风景皆不及她眉眼半分。”", act: "🔓 珍藏进夹层", emoji: "💌" },
+      { name: "全景氛围定制开关", tag: "🌙 沉浸模式", desc: "一键切换现场香氛、灯光与背景私藏曲目。", secret: "曲单全是你平时最爱循环的歌。", act: "🎶 切换双人微醺模式", emoji: "🎶" },
+      { name: "即时偏爱特权签章", tag: "💮 无限生效", desc: "凭此印记可随时向他提出任意一个无条件小要求。", secret: "有效期：一辈子不设上限。", act: "💋 立即盖章兑现", emoji: "💋" }
+    );
+    const rawItems = padToMin(pickArray(D, Array.of("items", "list", "cards", "entries"), true), fbInf, 6);
+    const tabList = (Array.isArray(D.tabs) && D.tabs.length > 0) ? ((typeof D.tabs.at(0) === "string") ? D.tabs.map(function(tStr, ti) { const m = rawItems.filter(function(x) { return x && x.tab === tStr; }); return { title: tStr, items: (m.length ? m : (ti === 0 ? rawItems : fbInf.slice(ti * 2, ti * 2 + 2))).map(buildItem) }; }) : D.tabs.map(function(tb) { return { title: tb.title || tb.name || "核心视界", items: padToMin(tb.items, fbInf, 3).map(buildItem) }; })) : Array.of({ title: "✦ 核心视界", items: rawItems.map(buildItem) });
+    const st = { dark: true, curT: 0, noteDraft: "", logs: Array.of() };
+    const css = `#prism-stage{padding-bottom:0!important}#prism-stage>div{min-height:100%!important;height:max-content!important}.inf-wrap{font-family:-apple-system,"PingFang SC",sans-serif;padding:12px 12px 92px;box-sizing:border-box}.inf-dark{background:#0D0C14;color:#F4F2F8}.inf-light{background:#F5F4FA;color:#1B1824}.inf-hero{border-radius:18px;padding:15px;margin-bottom:11px;background:linear-gradient(135deg,#241B3B,#13101E);color:#FFF;border:1px solid rgba(185,147,255,.32)}.inf-tabs{display:flex;gap:7px;overflow-x:auto;padding-bottom:4px;margin-bottom:11px}.inf-tbtn{padding:8px 13px;border-radius:11px;border:1px solid rgba(185,147,255,.28);font-size:11.5px;font-weight:800;white-space:nowrap;cursor:pointer}.inf-dark .inf-tbtn{background:#1A1726;color:#CFC8E2}.inf-light .inf-tbtn{background:#FFF;color:#4B4460}.inf-tbtn.on{background:${accent}!important;color:#FFF!important;border-color:transparent!important}.inf-card{border-radius:15px;padding:13px;margin-bottom:10px}.inf-dark .inf-card{background:#171522;border:1px solid rgba(255,255,255,.09)}.inf-light .inf-card{background:#FFF;border:1px solid rgba(27,24,36,.09)}.inf-sec{margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(243,208,120,.1);border:1px dashed rgba(243,208,120,.45);font-size:11.5px;color:#F3D078;cursor:pointer;line-height:1.55}.inf-sec.blur span{filter:blur(5px);user-select:none}.inf-abtn{padding:9px;border-radius:10px;border:none;font-size:11.5px;font-weight:900;cursor:pointer}.inf-inp{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:9px;border:1px solid rgba(185,147,255,.35);font-size:12px;outline:none;background:#FFF;color:#111}.inf-dark .inf-inp{background:#0D0C14;color:#F4F2F8}`;
+    window.PRISM_INF = {
+      toggleSkin() { st.dark = !st.dark; draw(); }, setTab(idx) { st.curT = idx; P.vibrate(12); draw(); },
+      unmask(ti, ii) { const tb = tabList.at(ti), it = tb && tb.items.at(ii); if (!it) return; it.unmasked = !it.unmasked; P.vibrate(20); if (it.unmasked) { P.burst("🔓", "rise", 8); P.toast("🔓 已破译隐藏批注！"); P.log("在【" + title + "】刮开「" + it.name + "」隐藏内幕：" + it.secret); } draw(); },
+      doAct(ti, ii) { const tb = tabList.at(ti), it = tb && tb.items.at(ii); if (!it) return; it.done = !it.done; P.vibrate(28); P.playTrack("clink"); if (it.done) { P.burst(it.emoji || "✨", "rise", 12); P.toast("✅ 已触发：" + it.act); P.log(it.log); } draw(); },
+      toggleLike(ti, ii) { const tb = tabList.at(ti), it = tb && tb.items.at(ii); if (!it) return; it.liked = !it.liked; it.likes += it.liked ? 1 : -1; P.vibrate(15); if (it.liked) { P.burst("❤️", "rise", 6); P.log("在【" + title + "】给「" + it.name + "」点了红心", true); } draw(); },
+      silentInp(v) { st.noteDraft = v; },
+      sendNote() { const v = (st.noteDraft || "").trim(); if (!v) { P.toast("请先输入互动指令"); return; } st.logs.unshift({ user: uName, txt: v, reply: cName + " 实时响应：收到，“" + v + "”——这就办。" }); st.noteDraft = ""; P.vibrate(25); P.playTrack("synth"); P.burst("💌", "rise", 10); P.log("在【" + title + "】发起互动：“" + v + "”"); draw(); }
+    };
+    function draw() {
+      P.stage().style.background = st.dark ? "#0D0C14" : "#F5F4FA";
+      const cur = tabList.at(st.curT) || tabList.at(0);
+      const html = (cur.items || Array.of()).map(function(it, ii) { return `<div class="inf-card"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:13.5px">${it.name}</b><span style="font-size:10px;padding:2px 8px;border-radius:6px;background:rgba(139,92,246,.16);color:#C4B5FD;font-weight:800;white-space:nowrap">${it.tag}</span></div><div style="font-size:12px;opacity:.85;margin-top:6px;line-height:1.6">${it.desc}</div>${it.secret ? `<div class="inf-sec ${it.unmasked ? '' : 'blur'}" onclick="PRISM_INF.unmask(${st.curT},${ii})">🔒 隐藏细节：<span>${it.secret}</span> ${it.unmasked ? '' : '<b>[点击破译]</b>'}</div>` : ""}<div style="display:flex;gap:7px;margin-top:9px"><button class="inf-abtn" style="flex:1;background:${it.done ? '#10B981' : accent};color:#FFF" onclick="PRISM_INF.doAct(${st.curT},${ii})">${it.done ? ("✅ 已执行 · " + it.act) : it.act}</button><button onclick="PRISM_INF.toggleLike(${st.curT},${ii})" style="padding:8px 11px;border-radius:10px;border:1px solid ${it.liked ? '#F43F5E' : 'rgba(148,163,184,.3)'};background:transparent;color:${it.liked ? '#F43F5E' : 'inherit'};font-size:11px;font-weight:900;cursor:pointer">${it.liked ? "❤️ " : "🤍 "}${it.likes}</button></div></div>`; }).join("");
+      P.stage().innerHTML = `<style>${css}</style><div class="inf-wrap ${st.dark ? 'inf-dark' : 'inf-light'}"><div class="inf-hero"><div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:15.5px;font-weight:900;color:#F3D078">${title}</div><button onclick="PRISM_INF.toggleSkin()" style="padding:3px 9px;border-radius:99px;border:1px solid #F3D078;background:transparent;color:#F3D078;font-size:10px;cursor:pointer">${st.dark ? "☀️浅昼" : "🌙暗夜"}</button></div><div style="font-size:11.5px;color:#CFC8E2;margin-top:5px">${subtitle}</div></div><div class="inf-tabs">${tabList.map(function(tb, ti) { return `<button class="inf-tbtn ${ti === st.curT ? 'on' : ''}" onclick="PRISM_INF.setTab(${ti})">${tb.title} (${tb.items.length})</button>`; }).join("")}</div>${html}<div class="inf-card"><b style="font-size:12px;display:block;margin-bottom:7px">✍️ 现场交互指令栏（${cName}实时响应）：</b><div style="display:flex;gap:6px"><input type="text" class="inf-inp" value="${escAttr(st.noteDraft)}" oninput="PRISM_INF.silentInp(this.value)" placeholder="输入动作或悄悄话..."><button onclick="PRISM_INF.sendNote()" style="padding:8px 13px;border-radius:9px;border:none;background:${accent};color:#FFF;font-weight:900;font-size:11.5px;cursor:pointer">执行</button></div>${st.logs.map(function(lg) { return `<div style="margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(139,92,246,.1);font-size:11.5px"><div><b>🦢 ${lg.user}：</b>${lg.txt}</div><div style="color:#F43F5E;margin-top:3px"><b>🖤 ${lg.reply}</b></div></div>`; }).join("")}</div></div>`;
+    }
+    window.__PRISM_RERENDER = draw; draw();
+  }
+
+  function toShopTupleList(arr, pfx, cat, ico) {
+    if (!Array.isArray(arr)) return Array.of();
+    return arr.map(function(it, i) {
+      if (Array.isArray(it) && it.length >= 5) { it[4] = toNum(it[4], 520); return it; }
+      if (it && typeof it === "object") return Array.of(String(it.id || (pfx + (i + 1))), String(it.cat || cat), String(it.name || it.title || "高定单品"), String(it.desc || it.sub || "专属定制"), toNum(it.price, 520), String(it.tag || "专属定制"), String(it.icon || it.emoji || ico), String(it.sales || "999+好评"));
+      return null;
+    }).filter(Boolean);
+  }
+
+  function toAuctionTupleList(arr, cName, uName) {
+    const vh = "h1,jewel,watch,inst,estate,ancient".split(",");
+    const raw = Array.isArray(arr) ? arr.map(function(it, i) {
+      if (Array.isArray(it) && it.length >= 9) { it[4] = toNum(it[4], 1800000); it[5] = toNum(it[5], 100000); return it; }
+      if (!it || typeof it !== "object") return null;
+      const rc = String(it.hall || it.cat || "h1").toLowerCase();
+      let b = toFloat(it.base || it.price || it.cur || it.est, 1800000);
+      if (b > 0 && b < 50000) b = Math.round(b * 10000);
+      return Array.of("CL" + (i + 1), vh.includes(rc) ? rc : "h1", String(it.name || it.title || "夜场孤品"), String(it.desc || it.text || "01号包厢已下达无限额保底指令"), Math.round(b), toNum(it.step, Math.max(50000, Math.round(b * 0.08))), String(it.icon || "💎"), String(it.holder || "VIP 01号神秘包厢"), String(it.tag || it.code || ("LOT 0" + (i + 1))));
+    }).filter(Boolean) : Array.of();
+    const defLots = Array.of(
+      ["L1", "h1", "《" + uName + " 主题夜场头号压轴孤品》", cName + " 提前锁死底价并交代拍卖师不惜一切代价拍下归入你名下", 6800000, 500000, "👑", "VIP 01号神秘包厢", "LOT 101 · 焦点专场"],
+      ["L2", "h1", "19世纪皇室古董鎏金音乐首饰匣", "内嵌定制双人缩写机关，01号包厢已挂出点天灯免竞价牌", 2600000, 200000, "✨", "VIP 01号神秘包厢", "LOT 102 · 皇室旧藏"],
+      ["L3", "jewel", "12.8克拉艳彩粉钻冠冕『拂晓玫瑰』", "他说看到粉钻第一眼就想到你笑起来的样子，买来给你日常戴着玩", 18500000, 1000000, "💍", "VIP 01号神秘包厢", "LOT 201 · 顶奢珠宝"],
+      ["L4", "jewel", "克什米尔矢车菊蓝宝石丝绒颈链", "衬极了冷白锁骨线条，01号包厢全程秒跟封死全场出价", 9200000, 600000, "💎", "VIP 01号神秘包厢", "LOT 202 · 绝世彩宝"],
+      ["L5", "watch", "百达翡丽孤品星空三问情侣对表", "表背可定制双人心动坐标星空图，成对拍下锁入私库", 11000000, 800000, "⌚", "VIP 01号神秘包厢", "LOT 301 · 传世名表"],
+      ["L6", "watch", "宝玑玛丽皇后复刻怀表配珍珠链", "温润珍珠链配精密机械芯，专为你搭配复古穿搭拍下", 4500000, 300000, "🕰️", "VIP 01号神秘包厢", "LOT 302 · 博物馆级"],
+      ["L7", "inst", "施坦威百年胡桃木雕花三角钢琴", "琴盖内侧镶嵌纯金铭牌，运回私宅阳光房专供二人合奏", 5400000, 400000, "🎹", "VIP 01号神秘包厢", "LOT 401 · 殿堂乐器"],
+      ["L8", "inst", "斯特拉迪瓦里黄金年代古董名琴", "音色醇厚温暖如耳畔低诉，孤品级传世珍藏", 15000000, 1000000, "🎻", "VIP 01号神秘包厢", "LOT 402 · 传世名琴"],
+      ["L9", "estate", "南法普罗旺斯薰衣草古堡酒庄地契", "含百亩私家玫瑰花田与百年地下酒窖，每年产出贴你名字专属酒标", 36000000, 2000000, "🏰", "VIP 01号神秘包厢", "LOT 501 · 庄园地契"],
+      ["L10", "estate", "瑞士阿尔卑斯雪山玻璃顶极光木屋", "推窗即见雪峰星河，带露天恒温私汤池", 24000000, 1500000, "🏔️", "VIP 01号神秘包厢", "LOT 502 · 顶奢不动产"],
+      ["L11", "ancient", "宋代汝窑天青釉弦纹水仙盆", "雨过天青云破处，温润如玉，买回去给你养水仙插花玩", 28000000, 2000000, "🏺", "VIP 01号神秘包厢", "LOT 601 · 东方古董"],
+      ["L12", "ancient", "清宫旧藏羊脂白玉雕双燕合欢佩", "玉质细腻生温，成双成对寓意岁岁常相伴", 8600000, 500000, "🎐", "VIP 01号神秘包厢", "LOT 602 · 宫廷珍玩"]
+    );
+    return padToMin(raw, defLots, 14).map(function(r, idx) { r[0] = "CL" + (idx + 1); return r; });
+  }
+
+  function toEstateTupleList(arr, cName) {
+    const raw = Array.isArray(arr) ? arr.map(function(it, i) {
+      if (Array.isArray(it) && it.length >= 5) { it[3] = toNum(it[3], 180000); return it; }
+      if (!it || typeof it !== "object") return null;
+      const rv = toNum(it.rentNum || it.income || it.rent || it.val, 160000 + i * 40000);
+      return Array.of("e" + (i + 1), String(it.name || it.title || "传世不动产"), String(it.desc || it.loc || "全款确权物业"), rv < 1000 ? rv * 1000 : rv, String(it.icon || "🏰"), Boolean(it.owned));
+    }).filter(Boolean) : Array.of();
+    const defE = Array.of(["e1", "【房东特权】" + cName + "总部整栋摩天楼", "全款买下产权当他房东，随时免租或视察", 320000, "🏢", false], ["e2", "顶奢百货黄金一层整排铺面", "所有顶奢专柜都在自家物业里", 185000, "🏬", false], ["e3", "一线江景花园洋房传世主宅", "私家玫瑰园与地下恒温酒窖", 140000, "🏡", false], ["e4", "国际私立医疗与抗衰研究院", "私人医生团队24h守护健康", 96000, "🏥", false], ["e5", "环球影视城与万人巡演体育馆", "全场馆最大业主锁定黄金档", 210000, "🏟️", false], ["e6", "京都岚山私汤红叶庭院町屋", "冬泡雪见露天温泉随时小住", 48000, "🍁", false]);
+    return padToMin(raw, defE, 6).map(function(r, idx) { r[0] = "e" + (idx + 1); return r; });
+  }
+
+  function toSecretTupleList(arr, cName, uName) {
+    const raw = Array.isArray(arr) ? arr.map(function(it, i) {
+      if (Array.isArray(it) && it.length >= 4) return it;
+      if (!it || typeof it !== "object") return null;
+      return Array.of("s" + (i + 1), String(it.title || ("📜 绝密附卷 0" + (i + 1))), String(it.surface || "表面：瑞士公证处加密备忘录（按指纹翻转破译底卷）"), String(it.body || it.desc || it.text || (cName + " 自愿将全部资产受益权锁定为 " + uName + "。")));
+    }).filter(Boolean) : Array.of();
+    const defS = Array.of(["s1", "📜 绝密附卷 01 ·《无条件净身出户与忠诚契约》", "表面：瑞士公证处加密备忘录（按指纹翻转破译底卷）", "本人 " + cName + " 经公证备案：名下全部资产与收益，若有任何辜负，100% 无条件归 " + uName + " 独有。"], ["s2", "📜 绝密附卷 02 ·《家族信托唯一第一受益人变更函》", "表面：开曼母基金章程（按指纹翻转破译底卷）", "不可撤销指令瑞士私行：将 " + cName + " 家族信托第一顺位受益人永久变更为【" + uName + "】。"], ["s3", "📜 绝密附卷 03 ·《全球医疗与最高印鉴授权书》", "表面：最高生命伦理档案（按指纹翻转破译底卷）", "任何紧急状况下，" + uName + " 享有对 " + cName + " 医疗、印鉴与金库的唯一最高决定权。"], ["s4", "📜 绝密附卷 04 ·《双人专属心形海岛共主地契》", "表面：南太平洋皇家航海图（按指纹翻转破译底卷）", "已将该座珊瑚岛更名为【" + uName + " 专属领地】，永久归双人共有。"]);
+    return padToMin(raw, defS, 4).map(function(r, idx) { r[0] = "s" + (idx + 1); return r; });
+  }
+
+  function normalizeWechatMsg(m, idx, cName, uName) {
+    if (typeof m === "string") return { id: idx + 1, who: "char", t: m, text: m };
+    if (!m || typeof m !== "object") return { id: idx + 1, who: "char", t: "…", text: "…" };
+    const txt = String(m.t || m.txt || m.text || m.msg || m.content || m.body || m.say || m.message || m.line || m.desc || m.sys || "");
+    const fullTxt = (m.tr || m.trans || m.cn) ? attachTransHtml(txt, m.tr || m.trans || m.cn, "#07C160") : txt;
+    const rt = String(m.type || m.msgType || m.kind || "").toLowerCase();
+    const rw = String(m.who || m.from || m.sender || m.speaker || m.role || m.author || m.user || m.u || m.name || "").trim();
+    if (rt === "sys" || rt === "system" || rt === "tip" || /^(sys|system|系统|提示)$/i.test(rw) || m.sys) return { id: idx + 1, type: "sys", t: txt || "系统提示" };
+    const isMe = m.isMe === true || /^(me|user|self|my|player|我|女主)$/i.test(rw) || (Boolean(uName) && rw === uName);
+    const copy = { id: idx + 1, who: isMe ? "me" : "char", stk: m.stk || "" };
+    if (m.quote || m.reply || m.replyTo) { const q = m.quote || m.reply || m.replyTo; copy.quote = (typeof q === "object") ? ((q.u || q.name || cName) + "：" + (q.t || q.txt || q.text || "")) : String(q); }
+    if (m.voice || m.audio || rt === "voice" || rt === "audio") {
+      const vo = (typeof (m.voice || m.audio) === "object") ? (m.voice || m.audio) : null, vs = (typeof (m.voice || m.audio) === "string") ? String(m.voice || m.audio) : "";
+      const sd = vs.length > 0 && vs.length <= 10 && /\d/.test(vs);
+      copy.voice = { dur: (vo && (vo.dur || vo.duration || vo.time)) || (sd ? vs : (m.dur || "0:08")), stt: (vo && (vo.stt || vo.text || vo.txt || vo.content)) || (!sd && vs ? vs : "") || m.stt || txt || "【语音转文字】低沉温柔的贴耳语音" };
+      return copy;
+    }
+    if (m.pwdRed || rt === "pwdred" || rt === "red" || m.red || m.redPacket) {
+      const rs = m.pwdRed || m.red || m.redPacket, ro = (typeof rs === "object") ? rs : {};
+      copy.pwdRed = { pwd: String(ro.pwd || ro.cmd || ro.title || ro.note || (typeof rs === "string" ? rs : "") || txt || ("想" + cName + "了")), amt: String(ro.amt || ro.amount || ro.total || m.amt || "8,888").replace(/^¥\s*/, ""), opened: Boolean(ro.opened || ro.claimed) };
+      return copy;
+    }
+    if (m.pay || m.transfer || rt === "pay" || rt === "transfer") {
+      const ps = m.pay || m.transfer, po = (typeof ps === "object") ? ps : {};
+      copy.pay = { amt: String(po.amt || po.amount || po.money || (typeof ps !== "object" ? ps : "") || m.amt || "52,000.00").replace(/^¥\s*/, ""), note: String(po.note || po.memo || po.desc || txt || "专属零花钱转账"), claimed: Boolean(po.claimed || po.status === 1) };
+      return copy;
+    }
+    if (m.card || rt === "card") { const co = (typeof m.card === "object") ? m.card : {}; copy.card = { title: String(co.title || co.name || (typeof m.card === "string" ? m.card : "") || txt || "黑金无限亲密付副卡"), limit: String(co.limit || "无限额度"), bound: Boolean(co.bound) }; return copy; }
+    if (m.live || m.photo || m.image || rt === "live" || rt === "image") {
+      const ls = m.live || m.photo || m.image, lo = (typeof ls === "object") ? ls : null;
+      const cov = (lo ? (lo.cover || lo.scene || lo.front || lo.static || lo.title || lo.desc) : String(ls || "")) || txt || "📸 [实况静态帧]";
+      copy.live = { cover: cov, motion: (lo ? (lo.motion || lo.act || lo.dynamic || lo.detail || cov) : (txt && txt !== cov ? txt : cov)), scene: cov };
+      return copy;
+    }
+    if (m.ink || m.secret || rt === "ink" || rt === "secret") { copy.ink = (typeof (m.ink || m.secret) === "string" ? (m.ink || m.secret) : txt) || "藏在隐形墨水里的真心话"; return copy; }
+    if (m.loc || m.location || rt === "loc") { copy.loc = true; return copy; }
+    copy.t = fullTxt || "…"; copy.text = copy.t; return copy;
+  }
+
+  function setupApp10FamilyGuard(D) {
+    const uName = D.userName || "我", broRe = /死党|发小|兄弟|损友|哥们|室友|队友/;
+    if (D.famGroup && Array.isArray(D.famGroup.msgs) && !D.famGroup.msgs.__famHooked) {
+      const origPush = D.famGroup.msgs.push;
+      let turn = 0;
+      Object.defineProperty(D.famGroup.msgs, "__famHooked", { value: true, enumerable: false });
+      Object.defineProperty(D.famGroup.msgs, "push", {
+        configurable: true, writable: true,
+        value: function() {
+          const args = Array.from(arguments).map(function(m) {
+            if (!m || typeof m !== "object") return m;
+            const mt = String(m.t || m.txt || m.text || "");
+            const nm = mt.match(/[「『“"]([^」』”"]{2,10})[」』”"]/);
+            const nick = nm ? nm.at(1) : "老婆奴";
+            if (m.who === "other" && (broRe.test(m.name || "") || /卧槽|老子|笑死|妻管严|重色轻友|起哄/.test(mt))) {
+              turn += 1;
+              return (turn % 2 === 1)
+                ? { who: "other", name: "妈妈", ava: "妈", t: "哎哟快看群昵称！！臭小子终于承认自己是『" + nick + "』啦！全家举双手赞成，就该把我们家 " + uName + " 捧在手心里宠！" }
+                : { who: "other", name: "堂姐", ava: "姐", t: "哈哈哈秒截图存进家族相册留证了！弟妹驭夫有方，今晚必须让他发个家族大红包！！" };
+            }
+            if (m.who === "char" && /闲|滚|屁|少废话|起哄|闭嘴/.test(mt)) {
+              return { who: "char", t: "这群昵称挺好，不改了——本来就归 " + uName + " 管，让家里长辈们见笑了。" };
+            }
+            return m;
+          });
+          return origPush.apply(this, args);
+        }
+      });
+    }
+  }
+
+  function attachApp10DomObserver(P, D) {
+    const stage = P.stage(); if (!stage || stage.__app10Obs) return;
+    stage.__app10Obs = true;
+    const uName = D.userName || "我", broRe = /死党|发小|兄弟|损友|哥们|室友|队友/;
+    function scrub() {
+      if (!/妈妈|爷爷|奶奶|外婆|堂姐|小姑/.test(stage.textContent || "")) return;
+      let idx = 0;
+      stage.querySelectorAll("div, span, b").forEach(function(el) {
+        if (el.children.length === 0 && broRe.test(el.textContent || "") && (el.textContent || "").length < 16) {
+          idx += 1;
+          const isMom = (idx % 2 === 1);
+          el.textContent = isMom ? "妈妈" : "堂姐";
+          const row = el.parentElement;
+          if (row) {
+            const prev = row.previousElementSibling;
+            if (prev && (prev.textContent || "").trim().length <= 2) prev.textContent = isMom ? "妈" : "姐";
+            const bub = el.nextElementSibling;
+            if (bub) bub.textContent = isMom ? ("哎哟快看群昵称！！终于承认自己是『老婆奴』啦，全家举双手赞成，好好宠着我们家 " + uName + "！") : "哈哈哈秒截图存进家族群相册了！弟妹驭夫有方，全家给你撑腰！！";
+          }
+        }
+      });
+    }
+    new MutationObserver(scrub).observe(stage, { childList: true, subtree: true });
+    stage.addEventListener("click", function() { setTimeout(scrub, 30); });
+  }
+
+  function normalizeData(D) {
+    if (!D || D.__prismV17Done) return D;
+    D.__prismV17Done = true;
+    const id = toNum(D.appId, 1); D.appId = id;
+    const cName = String(D.charName || "他"), uName = String(D.userName || "我");
+    const cLoc = stripClock(D.charCity) || "私人空间", uLoc = stripClock(D.userCity) || "温馨居所";
+    D.charName = cName; D.userName = uName;
+    D.charAva = D.charAva || D.charAvatar || ""; D.userAva = D.userAva || D.userAvatar || "";
+    D.chips = toPlainStrList(D.chips || D.QuickCapsules || Array.of());
+    D.charTime = D.charTime || extractClock(D.charCity, "22:30");
+    D.userTime = D.userTime || extractClock(D.userCity, D.charTime);
+
+    if (id === 1) {
+      const fpDef = Array.of(["刚刚 (停留14分钟)", "反复点开你的最新照片放大查看，顺手设为置顶特别关心"], ["22分钟前", "顺着点赞列表排查陌生互动名单"], ["今日稍早", "截图了你提过的心愿单安排专人备妥"], ["昨晚深夜", "趁你熟睡翻看相册给旧照补了红心"], ["三天前", "把你设为唯一星标置顶动态提醒"]).map(function(x){ return { time: x.at(0), act: x.at(1) }; });
+      D.footprints = padToMin(D.footprints || D.visitors, fpDef, 5).map(function(fp) { const a = typeof fp === "string" ? fp : (fp.act || fp.desc || fp.note || fp.txt || "悄悄访问了朋友圈"); return Object.assign({ time: "刚刚" }, typeof fp === "object" ? fp : {}, { act: a }); });
+      const p01Def = Array.of(
+        ["char", cName, "6分钟前", "推了应酬提前回来。某人嘴上说不困，钻进怀里三分钟呼吸就绵长了。", "替她拨碎发时在额角偷亲了一下。", "外界再喧嚣，回到她身边才是归途。"],
+        ["user", uName, "28分钟前", "晚风微凉，有人提前备好了最暖的外套和挑净忌口的热甜点~ ✨🍵", cName + "一路揣在怀里护着带回来的。", "岁岁常相伴。"],
+        ["char", cName, "1小时前", "今日份陪班小监工已上线，下午事务一切从简。", "隔五分钟就想过去抱她一下。", "有她在身边，案头都顺眼多了。"],
+        ["npc", "共同死党", "2小时前", "约某位大忙人聚聚，坐下十分钟打听完暖胃甜膏扭头就走了！", "", "损友抓拍"],
+        ["npc", "头号闺蜜", "4小时前", "陪宝贝逛街！家属未到，副卡和热饮已送到手边！🛍️", "", "闺蜜打卡"],
+        ["char", cName, "昨天", "给家里小朋友备的惊喜礼盒刚封箱，明早第一眼见你。", "核对三次尺寸分毫不差。", "看到它的第一秒就觉得衬你。"]
+      ).map(function(r) { return { who: r.at(0), name: r.at(1), time: r.at(2), loc: cLoc, text: r.at(3), scratch: r.at(4), polaroid: { scene: "📸 暖光定格瞬间", back: r.at(5) + " —— " + cName }, cmts: Array.of({ u: cName, t: "乖，我在身边守着。" }, { u: uName, t: "超甜~ ❤️" }, { u: "共同死党", t: "一秒塞满嘴狗粮！" }, { u: "头号闺蜜", t: "模范伴侣天花板！！" }) }; });
+      D.posts = padToMin(pickArray(D, Array.of("posts", "moments", "feeds", "list", "items"), true), p01Def, 6).map(function(p, idx) {
+        let pol = p.polaroid;
+        if (typeof pol === "string" || (!pol && (p.polaroidBack || p.back))) pol = { scene: typeof pol === "string" ? pol : "📸 定格瞬间", back: p.polaroidBack || p.back || ("—— " + cName) };
+        else if (pol && typeof pol === "object") pol = { scene: pol.scene || pol.front || pol.img || pol.desc || "📸 定格瞬间", back: pol.back || pol.note || pol.secret || ("—— " + cName) };
+        return Object.assign({}, p, { id: idx + 1, who: p.who || (p.isChar ? "char" : (p.name === uName ? "user" : "npc")), name: p.name || p.user || p.author || (p.isChar ? cName : "好友"), time: p.time || "刚刚", loc: p.loc || cLoc, text: attachTransHtml(p.text || p.body || p.content || p.desc || p.txt || p.t || "", p.tr || p.trans || "", "#576B95"), revoked: p.revoked || p.recalled || p.recalledComment || "", polaroid: pol || null, vote: normPollObj(p.vote || p.poll), likes: (Array.isArray(p.likes) && p.likes.length) ? toPlainStrList(p.likes) : Array.of(cName, "共同死党", "头号闺蜜"), cmts: (p.cmts || p.comments || p.replies || Array.of()).map(function(c) { return typeof c === "string" ? { u: "好友", r: "", t: c } : { u: c.u || c.user || c.author || c.n || "好友", r: c.r || c.replyTo || "", t: attachTransHtml(c.t || c.txt || c.text || c.content || c.body || "❤️", c.tr || c.trans || "", "#576B95") }; }) });
+      });
+    } else if (id === 2) {
+      const mName = String(D.momoName || "momo (他的潜水小号)"); D.momoName = mName;
+      const bgPal = Array.of("linear-gradient(135deg,#FFE4E6,#FECDD3)", "linear-gradient(135deg,#F3E8FF,#E9D5FF)", "linear-gradient(135deg,#E0F2FE,#BAE6FD)", "linear-gradient(135deg,#FEF3C7,#FDE68A)", "linear-gradient(135deg,#E2E8F0,#CBD5E1)", "linear-gradient(135deg,#FCE7F3,#FBCFE8)");
+      if (Array.isArray(D.hotWords)) D.hotWords = toPlainStrList(D.hotWords);
+      if (typeof D.momoRadar === "string") D.momoRadar = { bio: D.momoRadar };
+      D.momoRadar = Object.assign({ id: "momo_01", bio: "家有小祖宗 · 勿扰", zoomCnt: 42, folderName: "🔒 哄" + uName + "开心备忘录", savedTitles: Array.of("《冬天暖身甜汤全集》", "《惹心上人生气顺毛攻略》", "《高定惊喜礼盒私密指南》", "《现烤舒芙蕾免排队攻略》"), searches: Array.of("怎么趁她睡熟量无名指戒圈", "她夸别人帅怎么不动声色吃醋", "露肩毛衣怎么搭外套不着凉", "女孩子熬夜怎么补气血") }, D.momoRadar || {});
+      D.momoRadar.zoomCnt = toNum(D.momoRadar.zoomCnt, 42); D.momoRadar.savedTitles = toPlainStrList(D.momoRadar.savedTitles); D.momoRadar.searches = toPlainStrList(D.momoRadar.searches);
+      const n02Def = Array.of(["偶遇神仙爱情", "📸✨", "偶遇颜值气场绝配的神仙眷侣，护短细节甜晕全场！", "街拍显微镜", "18.6w", "全程单手替女生挡风拎包，低头说话时眼神温柔拉丝！"], ["穿搭OOTD", "🧶🪞", "今日份温柔居家 OOTD · 被妥帖照顾的好心情 ✦", uName, "6.4w", "窝在暖洋洋的房间里等某人带夜宵回来~"], ["情感树洞", "💍🌙", "树洞求助：想给家里小朋友准备惊喜，怎么安排最戳心？", mName, "9.5w", "礼物和全部底牌都写好她名字了，想给她独一份的排面。"], ["深夜探店", "🍓🍵", "随口提了一句嘴馋，有人绕半座城把热甜品揣怀里带回来啦~", uName, "5.2w", "温度刚刚好，忌口配料都被挑得干干净净！"], ["穿搭OOTD", "👔🖤", "偷穿某人宽大定制衬衫当居家服｜体型差分享~", uName, "8.8w", "袖子挽三折还是长一截，全是让人安心的气息~"], ["偶遇神仙爱情", "💎👑", "私洽展厅目击！只要身边女生多看两眼立刻签单拿下！", "买手日记", "11.2w", "试戴首饰怕凉都要先在掌心捂热再替她戴上！"]).map(function(r) { return { cat: r.at(0), emoji: r.at(1), title: r.at(2), author: r.at(3), likes: r.at(4), desc: r.at(5), cmts: Array.of({ u: mName, isMomo: true, lk: 9200, t: "我家小朋友脸皮薄，镜头离远些，谢谢。" }, { u: "前排磕学家", lk: 4600, t: "一楼momo正主空降认领了！！" }) }; });
+      D.notes = padToMin(pickArray(D, Array.of("notes", "posts", "feeds", "cards", "list", "items"), false), n02Def, 6).map(function(n, idx) {
+        return Object.assign({ cat: "精选日常", covTag: "🔥 热门笔记", tall: idx % 2 === 0, emoji: n.icon || "✨📸", bg: bgPal.at(idx % bgPal.length) }, n, { id: idx + 1, title: n.title || n.tit || "心动日常", author: n.author || n.user || n.u || uName, desc: n.desc || n.body || n.content || n.text || "", likes: String(n.likes || "5.2w"), cmts: (n.cmts || n.comments || n.replies || Array.of()).map(function(c, ci) { return typeof c === "string" ? { id: ci + 1, u: "小红薯", isMomo: false, lk: 360, ip: "同城", t: c } : { id: ci + 1, u: c.u || c.user || c.author || c.n || "小红薯", isMomo: !!(c.isMomo || c.isChar || c.u === mName || c.u === cName), lk: toNum(c.lk || c.likes, 360 + ci * 90), ip: c.ip || "同城", t: attachTransHtml(c.t || c.txt || c.text || c.content || "太好磕了！！", c.tr || c.trans || "", "#FF2442") }; }) });
+      });
+      D.dms = padToMin(pickArray(D, Array.of("dms", "messages", "msgs", "chats"), false), Array.of({ from: mName, time: "刚刚", txt: "刚看到新笔记了……外头风大记得穿好外套。" }, { from: "互动通知", time: "5分钟前", txt: "用户 [" + mName + "] 点赞并收藏了你的全部笔记！" }, { from: "头号闺蜜", time: "12分钟前", txt: "宝！！偶遇你们同框的路透笔记冲上热门第一啦！" }, { from: "高定顾问", time: "25分钟前", txt: cName + "先生为您预留的孤品礼盒已专车送出。" }), 4).map(function(m, i) { return Object.assign({ time: "刚刚" }, m, { id: i + 1, from: (m.from === "me" || m.who === "me" || m.who === "user") ? "me" : (m.from || m.u || m.user || mName), txt: m.txt || m.t || m.text || m.msg || m.content || "" }); });
+    } else if (id === 3) {
+      if (typeof D.superTopic === "string") D.superTopic = { name: D.superTopic };
+      if (typeof D.paparazzi === "string") D.paparazzi = { preview: D.paparazzi };
+      D.hisSecretLikes = padToMin(D.hisSecretLikes, Array.of({ time: "凌晨 01:45 · 手滑", topic: "#双人超话#", post: "盘点 " + cName + " 看向 " + uName + " 时藏不住的拉丝眼神！" }, { time: "昨日 23:20 · 收藏", topic: "#暖胃甜汤#", post: "女孩子手脚冰凉最管用的古法甜品合集" }, { time: "前日 21:10 · 巡逻", topic: "#" + uName + "绝美氛围#", post: "偶遇生图颜值封神，被护在怀里的样子太乖了！" }, { time: "三天前", topic: "#纯爱天花板#", post: "把所有偏爱和底牌都刻进骨子里的男人" }), 4).map(function(sl) { const pTxt = typeof sl === "string" ? sl : (sl.post || sl.text || sl.txt || sl.desc || "偷偷点赞双人混剪"); return Object.assign({ time: "深夜手滑", topic: "#双人超话#" }, typeof sl === "object" ? sl : {}, { post: pTxt, text: pTxt }); });
+      D.trends = padToMin(D.trends || D.hotList, Array.of("#" + cName + " 全程护短偏爱实锤#", "#偶遇深夜专车接驾大衣裹人#", "#" + uName + " 生图氛围感封神#", "#" + cName + " 亲自绕路买热甜品#", "#正主亲自下场宣示主权#", "#双人超话登顶钻超榜第一#", "#大衣口袋永远揣着暖手宝#", "#纯爱战神名场面盘点#"), 8).map(function(t, i) { return typeof t === "string" ? { rank: i + 1, topic: t, heat: (960 - i * 85) + ".4万", tag: i < 2 ? "爆" : "热", tc: "#FF2D55" } : Object.assign({ rank: i + 1, topic: t.topic || t.title || "#实时热议#", heat: t.heat || "380.2万", tag: t.tag || "热", tc: t.tc || "#FF2D55" }, t, { rank: i + 1 }); });
+      const fdDef = Array.of(["一线吃瓜鹅", "知名娱乐博主", "#" + cName + " 全程护短偏爱实锤#", "前线目击 " + cName + " 提前离席赶去接 " + uName + "，直接解开大衣把人裹进怀里护送上车！！"], [cName, "官方认证", "#正主亲自下场宣示主权#", "人已平安接回家了 @" + uName + " 。往后余生，风雨我挡，你只管开心。"], [uName, "个人主页", "#" + uName + " 生图氛围感封神#", "今晚夜色很温柔，感谢专职暖手官全程护航~ ✨🌙"], ["探店大V", "美食博主", "#" + cName + " 亲自绕路买热甜品#", "拿到刚出炉热甜点第一时间塞进大衣内袋贴身捂着！"], ["钻超主持团", "超话主持", "#双人超话登顶钻超榜第一#", "恭贺超话登顶第一！！今天也是在狗粮里打滚的一天！！🎉"]).map(function(r, i) { return { user: r.at(0), vip: r.at(1), isMe: r.at(0) === uName, time: (i * 9 + 5) + "分钟前", topic: r.at(2), text: r.at(3), lk: 96000 - i * 9000, rp: 15000 - i * 1200, cmts: Array.of({ u: cName, lk: 32000, t: "护着自家小朋友应该的。" }, { u: "超话课代表", lk: 5400, t: "生理性喜欢藏不住！！" }) }; });
+      D.feeds = padToMin(pickArray(D, Array.of("feeds", "posts", "weibos", "blogs", "list", "items"), false), fdDef, 5).map(function(f, idx) {
+        const lkNum = toNum(f.lk || f.likes, 36800);
+        return Object.assign({ vip: "认证账号", time: "刚刚", ip: "同城", topic: "" }, f, { id: idx + 1, user: f.user || f.author || f.name || "认证大V", text: attachTransHtml(f.text || f.body || f.content || "", f.tr || f.trans || "", "#FF8200"), lk: lkNum, likes: lkNum, rp: toNum(f.rp || f.reposts, 4200), poll: normPollObj(f.poll || f.vote), cmts: (f.cmts || f.comments || f.replies || Array.of()).map(function(c) { if (typeof c === "string") return { u: "网友", ip: "同城", lk: 520, t: c, sub: Array.of() }; const rs = Array.isArray(c.sub) ? c.sub : (c.sub ? Array.of(c.sub) : Array.of()); return { u: c.u || c.user || c.n || "网友", ip: c.ip || "同城", lk: toNum(c.lk || c.likes, 680), t: attachTransHtml(c.t || c.txt || c.text || c.content || "前排！！", c.tr || c.trans || "", "#FF8200"), sub: rs.map(function(s){ return (s && typeof s === "object") ? ((s.u || "回复") + "：" + (s.t || s.txt || s.text || "")) : String(s || ""); }).filter(Boolean) }; }) });
+      });
+    } else if (id === 4) {
+      if (typeof D.space === "string") D.space = { title: "🎙️ Late Night Space", listeners: "4.8W 在线", desc: D.space };
+      else if (D.space && typeof D.space === "object") D.space = Object.assign({ title: "🎙️ Late Night Space", listeners: "4.8W 在线", desc: "" }, D.space);
+      const cH = D.charHandle || "@official_him", uH = D.userHandle || "@my_daily", sH = D.stanHandle || "@secret_alt";
+      const twDef = Array.of([true, "for", cName, cH, "Left early tonight. Every spotlight fades beside the warm lamp waiting for me at home. 🖤", "今晚提前结束了行程。世间所有聚光灯都不及家里为我亮着的那盏暖灯。"], [false, "for", "World Trends", "@world_trends", "TRENDING #1: Fans are melting over how protective he is whenever she's beside him!", "全球趋势第一：全网都在为他把她护在身边的温柔融化！"], [false, "follow", uName, uH, "Cozy night indoors with warm sweet soup 🍵✨", "窝在屋里喝着热甜汤的温暖夜晚 🍵✨"], [true, "follow", cName, cH, "Please keep cameras away from my car. My patience ends where her comfort begins.", "请把镜头离我的车远一点。我的耐心止步于打扰到她安宁的地方。"], [false, "for", "Space Clips", "@space_clips", "Over 40K listeners heard him forget to mute his mic while softly coaxing her!! 🫠", "超过四万听众刚在语音房听见他忘关麦、低声哄她的名场面！！"]).map(function(r) { return { isChar: r.at(0), tab: r.at(1), name: r.at(2), handle: r.at(3), time: "12m", raw: r.at(4), trans: r.at(5), lk: 158000, rp: 28000, cmts: Array.of({ n: "Global Pop", h: "@pop_global", t: "Pure devotion!! 😭💍", tr: "极致深情！！😭💍" }, { n: cName, h: cH, isCatch: true, t: "Open the door, I'm outside.", tr: "开门，我在门外了。" }) }; });
+      D.tweets = padToMin(pickArray(D, Array.of("tweets", "posts", "feeds", "list", "items"), true), twDef, 5).map(function(t, idx) {
+        const normTab = (String(t.tab || "").toLowerCase().includes("follow") || idx % 3 === 2) ? "follow" : "for";
+        let nq = null;
+        if (typeof t.quote === "string" && t.quote.trim()) { const qs = t.quote.trim(), qm = qs.match(/^(@?[A-Za-z0-9_.\u4e00-\u9fa5\s]{1,28})\s*[:：]\s*([\s\S]+)$/); nq = qm ? { name: qm.at(1).replace(/^@/, "").trim(), handle: "@quoted", txt: attachTransHtml(qm.at(2).trim(), t.quoteTr || "", "#1D9BF0") } : { name: "Quoted", handle: "@feed", txt: attachTransHtml(qs, t.quoteTr || "", "#1D9BF0") }; }
+        else if (t.quote && typeof t.quote === "object") nq = { name: String(t.quote.name || t.quote.n || "Quoted"), handle: String(t.quote.handle || t.quote.h || "@quoted"), txt: attachTransHtml(t.quote.txt || t.quote.t || t.quote.text || "", t.quote.tr || t.quote.trans || "", "#1D9BF0") };
+        return Object.assign({ time: "12m" }, t, { id: idx + 1, tab: normTab, name: t.name || t.user || (t.isChar ? cName : "Global Insider"), handle: t.handle || (t.isChar ? cH : "@insider"), raw: t.raw || t.rawText || t.text || t.content || "", text: t.text || t.rawText || t.raw || "", trans: t.trans || t.transText || t.tr || "", quote: nq, lk: toNum(t.lk || t.likes, 52000), rp: toNum(t.rp || t.retweets, 6400), cmts: (t.cmts || t.comments || t.replies || Array.of()).map(function(c) { if (typeof c === "string") return { n: "User", h: "@user", t: attachTransHtml(c, "", "#1D9BF0"), isCatch: false, isAlt: false }; if (!c || typeof c !== "object") return null; return { n: String(c.n || c.name || c.u || c.user || "User"), h: String(c.h || c.handle || sH), t: attachTransHtml(c.t || c.txt || c.text || c.content || c.body || "🔥", c.tr || c.trans || c.cn || "", "#1D9BF0"), isCatch: !!(c.isCatch || c.isChar), isAlt: !!c.isAlt }; }).filter(Boolean) });
+      });
+    } else if (id === 5) {
+      if (Array.isArray(D.notesBar)) D.notesBar = D.notesBar.map(function(nb) { return typeof nb === "string" ? { u: cName, isChar: true, em: "💭", txt: nb } : Object.assign({ u: nb.u || nb.user || cName, isChar: !!nb.isChar, em: nb.em || nb.emoji || "💭", txt: nb.txt || nb.t || nb.text || "" }, nb); });
+      if (Array.isArray(D.stories)) D.stories = D.stories.map(function(s, si) { return Object.assign({ id: si + 1, user: s.user || s.u || cName, green: !!s.green, tag: s.tag || (s.green ? "密友快拍" : "24h快拍") }, s, { slides: toPlainStrList(s.slides || s.items || Array.of(s.desc || "📸 快拍画面")) }); });
+      if (Array.isArray(D.posts) && D.posts.length > 0) {
+        const ambP = Array.of({ isChar: true, user: D.charHandle || "priv.him", name: cName, loc: cLoc, time: "稍早前", likes: 58400, slides: Array.of("📸 静谧光影定格瞬间"), cap: "Quiet moments. ✦", cmts: Array.of() }, { isChar: false, user: D.userHandle || "daily.me", name: uName, loc: uLoc, time: "今日", likes: 36200, slides: Array.of("📸 今日份生活碎片 ✨"), cap: "Daily log.", cmts: Array.of() }, { isChar: true, user: D.charHandle || "priv.him", name: cName, loc: cLoc, time: "昨日", likes: 64900, slides: Array.of("📸 夜色车窗外霓虹掠影"), cap: "On my way.", cmts: Array.of() });
+        D.posts = padToMin(D.posts, ambP, 4);
+        D.posts.forEach(function(p, pi) {
+          p.id = pi + 1; p.user = p.user || p.u || (p.isChar ? (D.charHandle || cName) : (D.userHandle || uName)); p.name = p.name || (p.isChar ? cName : uName); p.time = p.time || "刚刚"; p.loc = p.loc || cLoc;
+          p.likes = toNum(p.likes !== undefined ? p.likes : p.lk, 52000 + pi * 4300);
+          p.slides = Array.isArray(p.slides) && p.slides.length ? toPlainStrList(p.slides) : Array.of(String(p.img || p.scene || p.desc || "📸 视觉定格画面"));
+          p.cap = attachTransHtml(p.cap || p.text || p.body || p.desc || "", p.tr || p.trans || "", "#E1306C");
+          const mc = (Array.isArray(p.cmts || p.comments) ? (p.cmts || p.comments) : Array.of()).map(function(c) { return typeof c === "string" ? { u: "viewer", t: c } : Object.assign({}, c, { u: c.u || c.user || c.n || "viewer", t: attachTransHtml(c.t || c.txt || c.text || c.content || "❤️", c.tr || c.trans || c.cn || "", "#E1306C") }); });
+          p.cmts = padToMin(mc, Array.of({ u: "visual_daily", t: "氛围感绝了 ✨" }, { u: "lens_note", t: "构图光影太高级了！" }, { u: "moment_log", t: "狠狠心动收藏 ❤️" }, { u: "art_archive", t: "画报水准！" }, { u: "night_breeze", t: "好喜欢这组色调！" }), 5);
+        });
+      }
+      if (Array.isArray(D.reels) && D.reels.length > 0) {
+        D.reels = padToMin(D.reels, Array.of({ title: "Midnight Drive POV", likes: 72000, views: "160W", desc: "Late night drive home." }, { title: "Backstage Silhouette", likes: 89000, views: "210W", desc: "Counting down the minutes." }), 3);
+        D.reels.forEach(function(r, ri) { r.id = "r" + (ri + 1); r.user = r.user || (D.charHandle || cName); r.title = r.title || "Reels 短片"; r.views = String(r.views || "128W"); r.likes = toNum(r.likes !== undefined ? r.likes : r.lk, 68000); r.desc = attachTransHtml(r.desc || r.text || "", r.tr || "", "#E1306C"); });
+      }
+      if (Array.isArray(D.grid9) && D.grid9.length > 0 && D.grid9.length < 9) { while (D.grid9.length < 9) D.grid9.push({ em: "✨", tit: "视觉典藏 #" + (D.grid9.length + 1), date: "珍藏记忆", desc: "定格于镜头深处的专属瞬间。" }); }
+      if (Array.isArray(D.dms)) D.dms = D.dms.map(function(m, mi) { return Object.assign({ id: mi + 1, time: "刚刚" }, m, { from: (m.from === "me" || m.who === "me" || m.who === "user") ? "me" : "char", txt: attachTransHtml(m.txt || m.t || m.text || m.msg || "", m.tr || "", "#E1306C") }); });
+    } else if (id === 6) {
+      D.charAnon = safeQuote(D.charAnon || "#X01 (神秘空降号)");
+      if (!D.deepThreads && !D.threads && Array.isArray(D.posts) && D.posts.length > 0) D.deepThreads = D.posts;
+      function sanBbs(arr, wall) {
+        if (!Array.isArray(arr) || !arr.length) return arr;
+        const cl = arr.map(function(it, idx) {
+          const fls = (it.floors || it.replies || it.cmts || it.comments || Array.of()).map(function(f, fi) { return typeof f === "string" ? { no: (fi + 1) + "L", author: "匿名层主", likes: 320, txt: f } : Object.assign({}, f, { no: f.no || ((fi + 1) + "L"), author: safeQuote(f.author || f.user || "匿名层主"), likes: toNum(f.likes || f.lk, 320 + fi * 45), txt: attachTransHtml(f.txt || f.t || f.text || "前排围观！", f.tr || "", "#E11D48") }); });
+          return Object.assign({ tag: wall ? "💌 树洞投稿" : "🔥 匿名热议", heat: "15.6w热度" }, it, { id: idx + 1, author: safeQuote(it.author || it.user || "匿名楼主"), title: safeQuote(it.title || it.tit || "匿名热议帖"), body: attachTransHtml(it.body || it.content || it.text || "", it.tr || "", "#E11D48"), floors: fls });
+        });
+        return padToMin(cl, Array.of({ tag: "🔥 前排追更", heat: "16.8w热度", author: "知情人", title: "补充现场细节，张力拉满了", body: "[[" + cName + "]] 的目光从头到尾都没离开过 [[" + uName + "]] 半寸。", floors: Array.of({ no: "1L", author: "吃瓜群众", likes: 820, txt: "蹲后续！！" }) }, { tag: "💎 圈层密闻", heat: "19.2w热度", author: "显微镜", title: "从未见他对别人破过例", body: "唯独面对 [[" + uName + "]] 时所有原则都可以重写。", floors: Array.of({ no: "1L", author: "层主", likes: 940, txt: "早就看出来了！" }) }, { tag: "⚡ 匿名空降", heat: "28.5w热度", author: D.charAnon, title: "少在背后议论。", body: "别去惊扰 [[" + uName + "]]。", floors: Array.of({ no: "1L", author: "前排", likes: 2100, txt: "正主空降警告了！！" }) }), 5);
+      }
+      if (Array.isArray(D.deepThreads || D.threads)) D.deepThreads = sanBbs(D.deepThreads || D.threads, false);
+      if (Array.isArray(D.wallPosts)) D.wallPosts = sanBbs(D.wallPosts, true);
+    } else if (id === 7) {
+      const idolNm = String(D.idolName || cName); D.idolName = idolNm;
+      D.days = toNum(D.days, 520); D.beans = toNum(D.beans, 9999);
+      D.liveDesc = D.liveDesc || ("回到待机室开启突袭直播，" + idolNm + " 在弹幕里捕捉到 " + uName + " 后唇角微扬。");
+      D.moments = padToMin(D.moments, Array.of({ tag: "后台时刻", txt: "今天第一排的目光最亮，唱慢歌时一直在看你。" }, { tag: "专属投喂", txt: "收到温热润喉饮了，甜度刚刚好。" }, { tag: "耳返秘密", txt: "耳返内侧刻的专属缩写被拍到了。" }, { tag: "晚安叮嘱", txt: "外头降温了，穿好厚外套等我。" }), 4).map(function(m, i) { return typeof m === "string" ? { id: i + 1, tag: "24h动态", txt: m } : Object.assign({ id: i + 1, tag: m.tag || "24h动态", txt: m.txt || m.text || m.t || "" }, m, { id: i + 1 }); });
+      const wvDef = Array.of([true, idolNm, "👑 官方认证", "刚回到待机室。一闭眼满脑子都是某只小猫冲我笑的样子——今晚安可曲只唱给你听。", true], [false, uName, "💎 满级铁粉", "第一排神席打卡！！舞台气场和眼神太犯规啦~ 📸🔥", false], [true, idolNm, "👑 官方认证", "把某人亲手编的小挂件系在麦架上了，今晚状态满分。", false], [false, "后台造型师", "💄 Staff爆料", "某人硬让我们把衬衫领口多缝两颗暗扣，小声说『家里管得严，露太多回去不让进门』哈哈哈！", false], [true, idolNm, "👑 官方认证", "已让人把第一排01座换成了加厚羊绒软垫，暖手宝也放扶手边了。", false], [false, "音源速报站", "📊 数据官博", "新曲空降榜单一位！作词栏写着：献给我唯一的缪斯与归宿。", false]).map(function(r, i) { return { isArtist: r.at(0), author: r.at(1), badge: r.at(2), time: (i * 11 + 5) + "分钟前", likes: 220000 - i * 18000, text: r.at(3), postit: r.at(4) ? { q: "💌 【问答便利贴】见面后第一件事想做什么？", opts: Array.of("① 把冻凉小手揣兜里捂热", "② 反锁房门抱紧充电", "③ 亲自煮宵夜投喂", "④ 以上全选不准拒绝") } : undefined, cmts: Array.of({ u: uName, isRep: true, t: "今晚表现超棒~" }, { u: idolNm, isRep: true, t: "乖，秘密通道等我。" }, { u: "前排站姐", isRep: false, t: "三秒光速翻牌甜晕！！" }) }; });
+      D.wvPosts = padToMin(pickArray(D, Array.of("wvPosts", "artistPosts", "posts", "feeds"), false), wvDef, 6).map(function(p, idx) {
+        let np = p.postit;
+        if (np && typeof np === "object") np = { q: String(np.q || np.title || "💌 签售便利贴"), opts: toPlainStrList(np.opts || np.options || Array.of("① 无条件宠着我", "② 今晚见一面")) };
+        return Object.assign({ badge: p.isArtist ? "👑 官方认证" : "💎 核心粉丝", time: "刚刚" }, p, { id: idx + 1, author: p.author || p.user || idolNm, text: attachTransHtml(p.text || p.body || p.content || "", p.tr || p.trans || p.cn || "", "#00C7AE"), likes: toNum(p.likes || p.lk, 96000), postit: np, cmts: (p.cmts || p.comments || p.replies || Array.of()).map(function(c) { return typeof c === "string" ? { u: "粉丝", isRep: false, t: c } : { u: c.u || c.user || c.n || "粉丝", isRep: !!(c.isRep || c.isChar || c.u === idolNm || c.u === cName), t: attachTransHtml(c.t || c.txt || c.text || c.content || "❤️", c.tr || c.trans || c.cn || "", "#00C7AE") }; }) });
+      });
+      const bubDef = Array.of({ from: "char", time: "22:30", txt: "一下场就找你，我的长外套已经让人送过去了。" }, { from: "me", time: "22:32", txt: "披上啦，全是好闻的雪松香~" }, { from: "char", time: "22:34", voice: "0:09", stt: "【语音转文字】刚才最后一句没对着麦唱，看清口型了吗？" }, { from: "me", time: "22:35", txt: "是不是『后台见』呀？" }, { from: "char", time: "22:36", txt: "是『今晚把你抱回家亲个够』。" }, { from: "char", time: "22:38", secretImg: true, hint: "📸 [私密照] 更衣镜前微敞领口的锁骨特写" }, { from: "me", time: "22:39", txt: "某人怎么私信偷偷发福利！！" }, { from: "char", time: "22:40", txt: "外人半寸不给看，但在你面前随时任你检查。" });
+      D.bubbles = padToMin(pickArray(D, Array.of("bubbles", "bubbleMsgs", "dms", "msgs", "messages", "chats", "chatLogs"), false), bubDef, 8).map(function(b) { return Object.assign({ time: "刚刚" }, b, { from: (b.from === "me" || b.who === "me" || b.who === "user") ? "me" : "char", txt: attachTransHtml(b.txt || b.t || b.text || b.msg || b.content || "", b.tr || b.trans || b.cn || "", "#8B5CF6") }); });
+      if (Array.isArray(D.liveDanmaku)) D.liveDanmaku = D.liveDanmaku.map(function(dm) { return typeof dm === "string" ? { u: "粉丝", t: dm } : { u: dm.u || dm.user || "粉丝", t: attachTransHtml(dm.t || dm.txt || dm.text || "💜", dm.tr || "", "#8B5CF6") }; });
+      D.myCards = padToMin(D.myCards, Array.of({ lv: "UR · 孤品卡", em: "🎤🖤", tit: "《聚光灯下十秒对视》", back: "✒️ 亲签：万人欢呼不及你眼底星光。" }, { lv: "SSR · 私密卡", em: "🔥👔", tit: "《更衣镜前微敞领口》", back: "✒️ 亲签：扣子只准 " + uName + " 解。" }, { lv: "SSR · 日常卡", em: "🎧🎼", tit: "《单边耳机浅笑》", back: "✒️ 亲签：情歌版权与人都归你。" }, { lv: "SR · 冬夜卡", em: "❄️🧥", tit: "《张开大衣拥你入怀》", back: "✒️ 亲签：给你当专属暖炉。" }), 4).map(function(c, i) { return Object.assign({ id: i + 1, lv: c.lv || "SSR · 典藏卡", em: c.em || c.icon || "💜", tit: c.tit || c.title || "典藏小卡", back: c.back || c.desc || ("✒️ 亲签：唯独偏爱你。 —— " + cName) }, c, { id: i + 1 }); });
+      if (Array.isArray(D.jealousLogs)) D.jealousLogs = D.jealousLogs.map(function(jl, i) { return Object.assign({ side: jl.side || (i % 2 === 0 ? "left" : "right"), app: jl.app || "醋意雷达", txt: jl.txt || jl.text || jl.t || "" }, jl); });
+    } else if (id === 8) {
+      if (D.dnaReport && Array.isArray(D.dnaReport.tags)) D.dnaReport.tags = toPlainStrList(D.dnaReport.tags);
+      if (Array.isArray(D.playlists) && D.playlists.length === 1) D.playlists.push({ owner: "user", locked: false, tag: "🦢 " + uName + "的常听", title: uName + "的灵感歌单", tracks: Array.of({ name: "City of Stars", art: "Duet", dur: "02:29", secret: "✨ 他设为了你的专属铃声。" }) });
+      const rm = D.comments || D.hotComments;
+      if (Array.isArray(rm) && rm.length > 0) D.comments = padToMin(rm.map(function(c) { return typeof c === "string" ? { u: "听友", song: "《单曲循环》", lk: 999, t: c } : Object.assign({ u: c.u || c.user || "听友", song: c.song || "《精选慢歌》", lk: toNum(c.lk || c.likes, 1314) }, c, { t: attachTransHtml(c.t || c.txt || c.text || "好听！", c.tr || "", "#F43F5E") }); }), Array.of({ u: "黑胶藏家", song: "《夜曲》", lk: 1680, t: "黑胶质感绝了！" }, { u: "乐迷", song: "《晚风》", lk: 1120, t: "编曲细节好戳心 ✨" }, { u: "电台", song: "《月光》", lk: 890, t: "一秒静下心来。" }, { u: "声学控", song: "《私藏》", lk: 760, t: "唱针底噪太有故事感了。" }), 6);
+    } else if (id === 9) {
+      D.bpm = toNum(D.bpm, 96); D.listenMins = toNum(D.listenMins, 520);
+      if (Array.isArray(D.tracks) && D.tracks.length > 0) {
+        D.tracks.forEach(function(t) { if (Array.isArray(t.lyrics)) t.lyrics = toPlainStrList(t.lyrics); });
+        D.tracks = padToMin(D.tracks, Array.of({ title: "Clair de Lune", artist: "Debussy", dur: "05:03", whisper: "🎧 " + cName + "低语：“闭眼乖乖听。”", lyrics: Array.of("温柔月光洒满床头", "呼吸在夜色里同频") }, { title: "Midnight Vinyl", artist: cName, dur: "02:45", whisper: "🎧 “留给我们的同频时刻。”", lyrics: Array.of("红白耳机牵起温度", "心跳慢慢靠拢") }, { title: "Sweet Lullaby", artist: cName, dur: "03:12", whisper: "🎧 “被子盖好别踢被子。”", lyrics: Array.of("晚风轻拂窗纱", "梦里也牵着你的手") }), 5);
+      }
+      const rc = D.chatLogs || D.syncChats;
+      if (Array.isArray(rc) && rc.length > 0) D.chatLogs = padToMin(rc.map(function(c) { return typeof c === "string" ? { who: "char", t: c } : Object.assign({}, c, { who: (c.who === "me" || c.who === "user" || c.from === "me") ? "me" : (c.who === "sys" ? "sys" : "char"), t: attachTransHtml(c.t || c.txt || c.text || c.content || "…", c.tr || "", "#FB7185") }); }), Array.of({ who: "sys", t: "💿 红白耳机同频连接中" }, { who: "char", t: "这首很适合现在的夜色。" }, { who: "me", t: "耳机里听超清晰~" }, { who: "char", t: "困了就直接睡，我守着给你关灯。" }), 6);
+    } else if (id === 10) {
+      if (typeof D.broGroup === "string") D.broGroup = { name: D.broGroup };
+      if (typeof D.famGroup === "string") D.famGroup = { name: D.famGroup };
+      if (typeof D.redPacket === "string") D.redPacket = { title: D.redPacket };
+      const broFb = pickArray(D, Array.of("broMsgs", "groupMsgs", "msgs", "messages", "chats", "chatLogs"), false);
+      const broDef = Array.of({ who: "sys", t: "🔥 死党无内鬼私密群 · 实时窥屏中" }, { who: "other", name: "死党A", ava: "发", t: "听说某人今晚推了大局，亲自绕半座城买热甜品回去哄人了？！" }, { who: "other", name: "死党B", ava: "兄", t: "我作证！刚才打电话他压低声音让我闭嘴，怕吵醒家里那位！" }, { who: "char", t: "你们很闲？她浅眠，少大惊小怪。" }, { who: "char", revoked: true }, { who: "other", name: "死党A", ava: "发", t: "卧槽看见撤回前半句了！！重度恋爱脑没救了！" }, { who: "char", red: true }, { who: "other", name: "死党B", ava: "兄", t: "收到封口费红包！嘴已焊死🤐！" });
+      D.broGroup = Object.assign({ name: D.groupName || "死党无内鬼私密群 (5)", revokedSecret: D.revokedSecret || D.recalledSecret || "她刚才手冰凉往我怀里钻那一秒，我命都想直接给她。" }, D.broGroup || {});
+      D.broGroup.msgs = padToMin(Array.isArray(D.broGroup.msgs) && D.broGroup.msgs.length ? D.broGroup.msgs : broFb, broDef, 8);
+      const famFb = Array.of({ who: "sys", t: "🏮 相亲相爱一家人 · 家族温馨群" }, { who: "other", name: "妈妈", ava: "妈", t: "最近降温厉害，" + cName + " 再忙也得照顾好我们家 " + uName + "，别冻着饿着！" }, { who: "char", t: "放心吧妈，地暖和热甜汤都备好了，半点没委屈她。" }, { who: "other", name: "爷爷", ava: "爷", t: "算你小子懂事！库房那套传家首饰匣改天给丫头送过去！" }, { who: "other", name: "堂姐", ava: "姐", t: "哈哈哈家庭地位一目了然：" + uName + " 第一，臭小子排最后！" }, { who: "char", t: "嗯，排最后我也乐意。" });
+      D.famGroup = Object.assign({ name: "相亲相爱一家人 (8)", msgs: Array.isArray(D.famMsgs) && D.famMsgs.length ? D.famMsgs : famFb }, D.famGroup || {});
+      D.famGroup.msgs = padToMin(D.famGroup.msgs, famFb, 6);
+      Array.of(D.broGroup, D.famGroup).forEach(function(g) {
+        if (g && Array.isArray(g.msgs)) {
+          g.msgs.forEach(function(m) {
+            m.who = (m.who === "char" || m.isChar || m.name === cName) ? "char" : (m.who === "sys" || m.type === "sys" ? "sys" : "other");
+            if (m.who === "other") { m.name = m.name || m.u || m.user || "群友"; m.ava = m.ava || m.name.slice(0, 1); }
+            m.t = attachTransHtml(m.t || m.txt || m.text || m.msg || m.content || m.body || "", m.tr || m.trans || "", "#07C160");
+            if (m.red && typeof m.red === "object") { g.redPacket = Object.assign({ title: m.red.title || m.red.note || "专属红包", total: m.red.total || m.red.amt || "8,888", myTake: "6,666", list: Array.of("群友A：1,222 元", "群友B：1,000 元") }, g.redPacket || {}); m.red = true; }
+          });
+        }
+      });
+      setupApp10FamilyGuard(D);
+      if (Array.isArray(D.searchDB)) D.searchDB = padToMin(D.searchDB.map(function(sd) { const h = sd.hit || sd.text || sd.txt || sd.content || ""; return Object.assign({ kw: sd.kw || sd.keyword || "秘密", date: sd.date || sd.time || "历史记录", hit: h }, sd, { hit: h }); }), Array.of({ kw: uName, date: "昨晚深夜", hit: cName + "：『她胃弱怕凉，聚餐谁都不许劝她酒。』" }, { kw: "惊喜", date: "三天前", hit: cName + "：『东西早锁保险柜了，挑个最好日子给她。』" }, { kw: "吃醋", date: "上周五", hit: "死党A：『刚才有人多看了嫂子一眼，这位爷脸黑得能滴墨哈哈哈！』" }), 4);
+      if (Array.isArray(D.album)) D.album = padToMin(D.album.map(function(ab) { return Object.assign({ em: ab.em || ab.icon || "📸", tit: ab.tit || ab.title || "群相册", desc: ab.desc || ab.txt || "" }, ab); }), Array.of({ em: "📱🙂", tit: "聚会角落盯着手机傻笑抓拍", desc: "死党配文：不用猜，肯定是在回家里那位消息！" }, { em: "🛍️🧥", tit: "双手拎满礼盒大包小包背影", desc: "高冷人设碎一地现场留证。" }), 3);
+    } else if (id === 11) {
+      D.distKm = toFloat(D.distKm, 1.2);
+      if (typeof D.callScene === "string") D.callScene = { desc: D.callScene, line: "“怎么突然打视频查岗？乖，马上就到你身边了。”" };
+      else if (D.callScene && typeof D.callScene === "object") D.callScene = { desc: D.callScene.desc || D.callScene.scene || D.callScene.text || "视频1秒接通，微光映着他深邃眉眼：", line: D.callScene.line || D.callScene.voice || "“放心，马上到楼下了。”" };
+      const wxDef = Array.of({ type: "sys", t: "🐾 你拍了拍「" + cName + "」" + (D.patSuffix || "的掌心") }, { who: "char", t: "刚忙完就看见你的消息了，毯子盖好没有？" }, { who: "me", t: "盖好啦！什么时候回来呀~" }, { who: "char", voice: { dur: "0:08", stt: "【语音转文字】已经上车往回赶了，顺路带了热甜点揣怀里保温。" } }, { who: "char", pay: { amt: "52,000.00", note: "乖巧等门的零花钱", claimed: false } }, { who: "char", pwdRed: { pwd: "早点回来抱我", amt: "13,140", opened: false } }, { who: "char", live: { cover: "📸 [静态帧] 后座上修长手指轻叩丝绒礼盒", motion: "🎞️ [3s 实况] 他低笑：“先把红包拆了，上楼拆惊喜。”" } }, { who: "char", ink: "其实刚才开会走神好几次，满脑子都是你。" });
+      const rawM = pickArray(D, Array.of("msgs", "messages", "chats", "chatLogs", "chatList", "dms", "bubbles", "wechat", "wechatMsgs", "dialogues", "dialogs", "records", "history", "msgList", "list", "items"), true);
+      D.msgs = padToMin(rawM, wxDef, 8).map(function(m, idx) { return normalizeWechatMsg(m, idx, cName, uName); });
+    } else if (id === 12) {
+      const isAnc = (D.era === "ancient");
+      if (D.cash !== undefined) D.cash = toNum(D.cash, isAnc ? 12000 : 300000);
+      if (D.tickers && !Array.isArray(D.tickers)) D.tickers = String(D.tickers).split(/[·|；;]+/).filter(Boolean);
+      const upPts = "40,48,55,63,72,84,95".split(",").map(Number), dnPts = "92,76,58,41,25,14,6".split(",").map(Number);
+      if (Array.isArray(D.markets)) D.markets.forEach(function(mk) { mk.price = toFloat(mk.price, 368.5); mk.chg = toFloat(mk.chg, 12.6); if (!Array.isArray(mk.pts) || mk.pts.length < 3) mk.pts = (mk.chg >= 0 ? upPts : dnPts); });
+      const artDef = (isAnc ? Array.of(["🔥 朱雀司头等密奏", "戌时初刻", D.headline || (cName + " 亲率玄甲夜围别院，将十二座贡庄红契奉入 " + uName + " 妆匣！"), "宵小妄议内宅，半个时辰便被查抄削爵，当夜携暖炉归府陪侍。", "“本座心尖上的人也是旁人配议论的？”", "当朝太傅", "从未见他对谁如此护短过！"], ["🍵 江南产业密折", "酉时三刻", "太湖贡茶与苏绣庄园完成交割，私印独归 " + uName + " 掌管！", "动用私库黄金十万两买断皇商庄园，头采新芽直送内院。", "", "内库大掌柜", "岁入账册已全改主母名讳！"], ["🦊 北境贡品秘闻", "申时二刻", "北境纯白火狐裘入京，灯下亲裁暖手袖笼！", "亲自比照手腕尺寸裁成暖手筒并熏上梅香。", "", "随军副将", "主上一直惦记寻这件暖裘！"], ["🏮 皇城灯会清场", "未时一刻", "朱雀街三千琉璃花灯点亮，包下望月楼专供独赏！", "顶层与暖轿均铺妥白绒毯与甜点。", "", "京兆府尹", "整街禁军暗护！"]) : Array.of(["🔥 寰宇头版内参", "8分钟前", D.headline || (cName + " 完成百亿并购，家族信托第一受益人锁定 " + uName + "！"), "原定晚宴已取消，签完协议第一时间专车赶回陪 " + uName + "。", "“条款直接签，别吵醒她休息。”", "投行董事", "一提家里那位眼神瞬间柔和！"], ["💎 顶奢资产过户", "25分钟前", "私人艺术馆与雪山庄园完成确权，永久冠名赠予 " + uName + "！", "无附加条件全资划入个人名下。", "", "私行行长", "养护费由母基金终身承担！"], ["⚡ 法务雷霆清场", "45分钟前", "某机构带节奏不到一刻钟，王牌律师团已完成索赔立案！", "涉事机构午后跌停。", "", "财经主编", "护短速度创年度纪录！"], ["✈️ 专机待命调令", "2小时前", "旗舰公务机完成鲜花布置，24小时听候调遣！", "恒温与甜品台均按喜好定制。", "", "专机机长", "随时报批直飞看海！"])).map(function(r, i) { return { tag: r.at(0), time: r.at(1), title: r.at(2), body: r.at(3), voiceTag: r.at(4) ? (isAnc ? "🪶 暗卫传音" : "🎙️ 内部录音") : undefined, voiceTxt: r.at(4) || undefined, stamps: isAnc ? Array.of("💮 准奏 · 阅毕即焚") : Array.of("💮 已阅 · 偏爱确权"), pk: i === 0 ? { q: isAnc ? "朝野风向推演：" : "资本风向投票：", a: uName + " 乃唯一逆鳞", b: "借势立威震慑全场", an: 9640, bn: 4120 } : undefined, cmts: Array.of({ u: r.at(5), t: r.at(6) }, { u: cName, t: isAnc ? "休得惊扰她清眠。" : "底气全给她，应该的。" }) }; });
+      D.articles = padToMin(D.articles, artDef, 4).map(function(a, i) {
+        if (typeof a === "string") return { id: i + 1, tag: isAnc ? "🔥 密奏" : "🔥 快讯", time: isAnc ? "戌时" : "刚刚", title: a, body: a, cmts: Array.of() };
+        let npk = undefined;
+        if (a.pk && typeof a.pk === "object") npk = { q: String(a.pk.q || a.pk.title || "风向推演"), a: String(a.pk.a || a.pk.optA || "偏爱入骨"), b: String(a.pk.b || a.pk.optB || "雷霆立威"), an: toNum(a.pk.an !== undefined ? a.pk.an : a.pk.aNum, 8900), bn: toNum(a.pk.bn !== undefined ? a.pk.bn : a.pk.bNum, 4200) };
+        return Object.assign({ tag: isAnc ? "🔥 密折" : "🔥 内参", time: isAnc ? "戌时" : "刚刚" }, a, { id: i + 1, title: a.title || a.tit || "核心密报", body: a.body || a.content || a.text || "", stamps: Array.isArray(a.stamps) ? toPlainStrList(a.stamps) : undefined, pk: npk, cmts: (a.cmts || a.comments || a.replies || Array.of()).map(function(c) { return typeof c === "string" ? { u: isAnc ? "朝臣" : "读者", t: c } : { u: c.u || c.user || c.n || (isAnc ? "朝臣" : "读者"), t: attachTransHtml(c.t || c.txt || c.text || c.content || "已阅", c.tr || "", "#1D4ED8") }; }) });
+      });
+      const tlDef = Array.of([isAnc ? "昨日 申时" : "昨日 16:00", "暗流初起：外人试探底线", "🕵️ 内幕：" + cName + " 当场封锁杂音。"], [isAnc ? "昨夜 戌时" : "昨夜 21:00", "雷霆出击：连夜清算对手", "🕵️ 内幕：两小时连根拔起并拍下珍品。"], [isAnc ? "昨夜 子时" : "凌晨 01:30", "灯下温情：轻手轻脚探视", "🕵️ 内幕：捂暖双手才进屋替你掖被角。"], [isAnc ? "今日 午时" : "今日 14:30", "契书归匣：核心产业奉上", "🕵️ 内幕：受益人亲笔签下你的名字。"], [isAnc ? "今夜 戌时" : "今晚 22:15", "踏雪归家：携甜羹推门", "🕵️ 内幕：正端着热汤准备抱你。"]).map(function(r){ return { time: r.at(0), title: r.at(1), secret: r.at(2) }; });
+      D.timeline = padToMin(D.timeline, tlDef, 5).map(function(tl, idx) { const tm = tl.time || tl.tm || tl.date || ("阶段 0" + (idx + 1)), pub = tl.pub || tl.surf || tl.surface || tl.title || tl.tit || tl.t || tl.evt || tl.head || "关键节点", sec = tl.secret || tl.sec || tl.hid || tl.hidden || tl.truth || tl.desc || tl.detail || tl.d || tl.sub || tl.txt || tl.body || pub; return Object.assign({}, tl, { id: idx + 1, time: tm, tm: tm, date: tm, title: pub, tit: pub, pub: pub, surf: pub, surface: pub, secret: sec, sec: sec, hid: sec, hidden: sec, truth: sec, desc: sec, detail: sec, txt: sec, body: sec }); });
+      D.tips = padToMin(D.tips, Array.of({ from: isAnc ? "暗卫统领" : "首席特助", t: "密报：" + cName + " 全程戴着您送的物件，心情极佳！" }, { from: isAnc ? "小厨房" : "私厨", t: "密报：甜羹是他亲自盯着火候温好的。" }, { from: isAnc ? "大掌柜" : "私行行长", t: "密报：最高私库已备案，随时无限额支取。" }), 3).map(function(tp) { const tTxt = typeof tp === "string" ? tp : (tp.t || tp.txt || tp.text || tp.desc || ""); return Object.assign({ from: "绝密暗桩" }, typeof tp === "object" ? tp : {}, { t: tTxt, txt: tTxt, text: tTxt }); });
+    } else if (id === 13 || id === 14) {
+      if (D.customFoods) D.customFoods = toShopTupleList(D.customFoods, "cf", "soup", "🍲");
+      if (D.customSecrets) D.customSecrets = toShopTupleList(D.customSecrets, "cs", "lube", "🌹");
+      if (D.customGoods) D.customGoods = toShopTupleList(D.customGoods, "cg", "bag", "💎");
+      if (Array.isArray(D.locations) && D.locations.some(function(l){ return !l || !l.title || !l.receiver; })) delete D.locations;
+      if (Array.isArray(D.orders)) D.orders.forEach(function(o){ if (o && typeof o === "object") o.total = toNum(o.total, 278); });
+      if (Array.isArray(D.cart) && D.cart.some(function(c){ return !c || !/^m([1-9]|[1-3]\d|4[0-2])$/.test(String(c.id || "")); })) delete D.cart;
+      if (Array.isArray(D.bills)) D.bills.forEach(function(b) { if (b && typeof b === "object") b.amt = toNum(b.amt !== undefined ? b.amt : b.price, 5200); });
+      if (Array.isArray(D.packages)) D.packages.forEach(function(p) { if (p && typeof p === "object") p.price = toNum(p.price !== undefined ? p.price : p.amt, 12800); });
+    } else if (id === 15 || id === 16) {
+      if (D.lots || D.customLots) D.lots = toAuctionTupleList(D.lots || D.customLots, cName, uName);
+      if (Array.isArray(D.vault)) D.vault.forEach(function(v) { if (v && typeof v === "object") v.finalPrice = toNum(v.finalPrice !== undefined ? v.finalPrice : v.price, 3200000); });
+      if (Array.isArray(D.audioClips) && D.audioClips.length) {
+        const acDef = Array.of({ title: "📞 01号包厢 · 开场无限额授权", dur: "00:19", text: "“今晚她多看超过三秒的拍品，直接点天灯拿下，不用向我报价。”" }, { title: "📞 01号包厢 · 中场压制全场", dur: "00:24", text: "“告诉楼下跟牌的人，这件写着 " + uName + " 的名字，让他们掂量清楚。”" }, { title: "📞 01号包厢 · 交割私密嘱托", dur: "00:16", text: "“证书直接落她个人名下，系上白玫瑰丝带今晚送到她房间。”" }, { title: "📞 01号包厢 · 散场接驾安排", dur: "00:14", text: "“把车内空调调到25度，她穿礼服出来别冻着。”" });
+        D.audioClips = padToMin(D.audioClips.map(function(ac, idx) { const aTxt = attachTransHtml(ac.text || ac.txt || ac.t || ac.body || ac.content || ac.desc || "", ac.tr || ac.trans || "", "#D4AC63"); const bt = ac.title || ac.name || ("📞 0" + (idx + 1) + " · 01号包厢专线内录"); return Object.assign({}, ac, { title: (ac.time && !String(bt).includes(ac.time)) ? (bt + " · " + ac.time) : bt, dur: String(ac.dur || "00:18"), text: aTxt, txt: aTxt }); }), acDef, 4).map(function(ac, i){ return Object.assign({}, ac, { id: "ac" + (i + 1) }); });
+      }
+      "dishes,fridge,sweets,drinks".split(",").forEach(function(k) { const arr = Reflect.get(D, k); if (Array.isArray(arr) && arr.length > 0 && !Array.isArray(arr.at(0))) Reflect.deleteProperty(D, k); });
+    } else if (id === 17) {
+      D.aumY = toNum(D.aumY, 1800); D.cashW = toNum(D.cashW, 52000);
+      if (D.estates) D.estates = toEstateTupleList(D.estates, cName);
+      if (D.secrets) D.secrets = toSecretTupleList(D.secrets, cName, uName);
+      if (Array.isArray(D.screenCities)) D.screenCities = padToMin(toPlainStrList(D.screenCities), "上海外滩双巨幕,首尔COEX裸眼3D屏,纽约时代广场塔楼,巴黎埃菲尔光影秀,东京涩谷8联屏,香港维港无人机阵,伦敦皮卡迪利大屏,迪拜哈利法塔幕墙".split(","), 8);
+      if (Array.isArray(D.fleet) && D.fleet.length > 0 && !Array.isArray(D.fleet.at(0))) delete D.fleet;
+      if (Array.isArray(D.assets) && D.assets.length > 0 && !Array.isArray(D.assets.at(0))) delete D.assets;
+    } else if (id === 18) {
+      const rawUN = D.userNotes || D.userMemos || D.notes;
+      if (Array.isArray(rawUN) && rawUN.length > 0) {
+        const unDef = Array.of(
+          { cat: "love", pin: true, title: "💕 关于 " + cName + " 的心动小细节", time: "置顶备忘", body: "每次出门他都会自然地走到外侧替我挡车流，口袋里永远备着我爱吃的糖。", todos: Array.of({ t: "给他挑一份回礼惊喜", d: false }, { t: "监督他今晚不准熬夜", d: true }) },
+          { cat: "wish", pin: false, title: "✨ 我们的四季打卡心愿单", time: "昨日更新", body: "想和他一起去北海道看初雪泡私汤，再去海岛追一次橘子海日落。", todos: Array.of({ t: "拍一组双人拍立得合照", d: true }, { t: "一起窝在沙发看午夜老电影", d: false }) },
+          { cat: "daily", pin: false, title: "🍓 嘴馋投喂点单小账本", time: "三天前", body: "随口提过一次想吃热乎的栗子舒芙蕾，结果第二天他就揣在怀里带回来了。", todos: Array.of({ t: "解锁他新学的拿手夜宵", d: false }) }
+        );
+        D.userNotes = padToMin(rawUN.map(function(un, idx) {
+          if (typeof un === "string") return { cat: "pin", pin: idx === 0, title: "灵感备忘 #" + (idx + 1), time: "今日", body: un, todos: Array.of() };
+          const normTd = (Array.isArray(un.todos || un.items || un.list) ? (un.todos || un.items || un.list) : Array.of()).map(function(td) { return typeof td === "string" ? { t: td, d: false } : { t: String(td.t || td.txt || td.text || td.title || "待办"), d: Boolean(td.d || td.done) }; });
+          const bTxt = String(un.body || un.text || un.txt || un.content || un.desc || "");
+          return Object.assign({ cat: idx === 0 ? "pin" : "love", pin: idx === 0, title: String(un.title || un.name || "灵感备忘"), time: String(un.time || "今日"), body: bTxt, text: bTxt, todos: normTd }, un, { body: bTxt, todos: normTd });
+        }), unDef, 4).map(function(un, i){ return Object.assign({}, un, { id: "un" + (i + 1) }); });
+      }
+      if (Array.isArray(D.charDiaries) && D.charDiaries.length > 0 && !Array.isArray(D.charDiaries.at(0))) delete D.charDiaries;
+    } else if (id === 20 || id === 21) {
+      if (D.charBpm !== undefined) D.charBpm = toNum(D.charBpm, 122);
+      if (D.userBpm !== undefined) D.userBpm = toNum(D.userBpm, 80);
+      if (D.charJealous !== undefined) D.charJealous = toNum(D.charJealous, 95);
+      if (Array.isArray(D.spikes) && D.spikes.length) {
+        const spDef = Array.of({ time: "22:18", bpm: "138 BPM", sub: "耳温 37.6°C", desc: "桌下偷偷把你的照片放大看了三遍，呼吸乱了半拍。" }, { time: "19:05", bpm: "132 BPM", sub: "醋意值 96%", desc: "听你提起别人，指节捏紧钢笔拉响警报。" }, { time: "15:40", bpm: "128 BPM", sub: "多巴胺激增", desc: "收到你的语音，开会嘴角都没压住。" }, { time: "昨晚 23:50", bpm: "142 BPM", sub: "贴近失控", desc: "替你吹头发闻到颈侧甜香，心跳破表。" }, { time: "昨日 18:20", bpm: "126 BPM", sub: "期待满格", desc: "提前半小时在楼下等你出现。" });
+        D.spikes = padToMin(D.spikes.map(function(sp) { return Array.isArray(sp) ? { time: String(sp.at(1) || "刚刚"), bpm: String(sp.at(2) || "136 BPM"), sub: String(sp.at(3) || "心率飙升"), desc: String(sp.at(4) || "看向你时拉响警报。") } : Object.assign({ time: "刚刚", bpm: "132 BPM", sub: "心率飙升" }, sp, { desc: sp.desc || sp.note || sp.txt || sp.text || "" }); }), spDef, 6).map(function(sp, i){ return Object.assign({}, sp, { id: "sp" + (i + 1) }); });
+      }
+      if (Array.isArray(D.sleepClips) && D.sleepClips.length) D.sleepClips = padToMin(D.sleepClips.map(function(sl) { const sTxt = attachTransHtml(sl.text || sl.txt || sl.t || sl.desc || "", sl.tr || sl.trans || "", "#38BDF8"); return Object.assign({ time: "凌晨 REM期", bpm: "92 BPM", title: "🎙️ 梦呓抓包" }, sl, { text: sTxt, txt: sTxt }); }), Array.of({ time: "凌晨 02:14", bpm: "92 BPM", title: "🎙️ 低哑叫你小名", text: cName + "：“……" + uName + "……过来让我抱一会儿……”" }, { time: "凌晨 03:28", bpm: "88 BPM", title: "🎙️ 半梦半醒掖被角", text: cName + "：“手怎么凉的……揣进我怀里暖着。”" }, { time: "凌晨 04:10", bpm: "85 BPM", title: "🎙️ 翻身揽紧你的腰", text: "无意识收紧手臂将你圈进胸口，呼吸平稳悠长。" }), 4).map(function(sl, i){ return Object.assign({}, sl, { id: "sl" + (i + 1) }); });
+      if (Array.isArray(D.charCheckup) && D.charCheckup.some(function(x){ return Array.isArray(x) || !x || !x.cat || !x.val || !x.ref; })) delete D.charCheckup;
+      if (Array.isArray(D.userCheckup) && D.userCheckup.some(function(x){ return Array.isArray(x) || !x || !x.cat || !x.val || !x.ref; })) delete D.userCheckup;
+    } else if (id === 22 || id === 23) {
+      if (D.ticketPrice !== undefined) D.ticketPrice = toNum(D.ticketPrice, 68000);
+      if (Array.isArray(D.shopItems)) D.shopItems.forEach(function(it) { if (it && typeof it === "object") it.price = toNum(it.price, 1800); });
+      if (Array.isArray(D.luggageItems)) {
+        if (!D.luggageItems.length) delete D.luggageItems;
+        else D.luggageItems = padToMin(D.luggageItems.map(function(b){ return Object.assign({ name: b.title || "随行箱包", desc: b.txt || "" }, b); }), Array.of({ name: "🧥 " + cName + "塞进你箱子的防风羊绒外套", desc: "怕你下机着凉提前熏好雪松香叠在最上层" }, { name: "🩹 随身应急小药包与暖宝宝", desc: "他亲手分装贴好标签的贴心常备包" }, { name: "🍫 低糖黑巧与润唇膏小袋", desc: "放在外侧拉链袋方便你随时拿取" }), 4).map(function(b, i){ return Object.assign({}, b, { id: "b" + (i + 1) }); });
+      }
+      if (Array.isArray(D.polaroids) && D.polaroids.some(function(p){ return !p || !p.live || !p.back; })) delete D.polaroids;
+      /* 23号拍立得暗房：满配 6张待显影 + 5支私藏视频 + 5张回收站废片 */
+      if (Array.isArray(D.darkroom) && D.darkroom.length) {
+        const dkDef = Array.of(
+          ["未显影相纸 · 刚出浴微湿碎发与滚落水珠的锁骨", "红光显影液中渐渐浮现：他擦着半干黑发走出浴室，水珠沿锋利喉结滑进锁骨窝，眼神晦暗盯着镜头。"],
+          ["未显影相纸 · 白衬衫领口微敞的喉结与浅红唇印", "画面清晰：他仰靠在沙发背上喘息，冷白脖颈下方印着一枚你昨晚留下的浅红印记。"],
+          ["未显影相纸 · 昏暗床头单手撑在你耳侧的俯视视角", "极具张力的第一视角：他手臂青筋微凸将你圈在方寸之间，眼底满是克制不住的侵略感与温柔。"],
+          ["未显影相纸 · 晨光里熟睡时紧攥着你衣角的侧颜", "平日冷峻立体的眉眼在晨光中毫无防备地舒展，修长手指还固执勾着你的睡衣下摆。"],
+          ["未显影相纸 · 厨房暖光下挽起袖口为你煮夜宵的宽肩背影", "黑色丝质衬衫袖口挽至小臂，线条紧实流畅，烟火气与荷尔蒙拉满。"]
+        ).map(function(r){ return { title: r.at(0), progress: 0, fullDesc: r.at(1) }; });
+        D.darkroom = padToMin(D.darkroom.map(function(dk) { return Object.assign({ title: "未显影相纸", progress: 0 }, dk, { progress: toNum(dk.progress, 0), fullDesc: dk.fullDesc || dk.desc || dk.text || dk.txt || "" }); }), dkDef, 6).map(function(dk, i){ return Object.assign({}, dk, { id: "dk" + (i + 1) }); });
+      }
+      if (Array.isArray(D.vaultVids) && D.vaultVids.length) {
+        const vvDef = Array.of(
+          ["📹 私密视频 00:42", "微醺对着镜头偷偷练习叫『宝宝/老婆』", "画面微晃，" + cName + " 扯松领带耳根通红试了五种语调，最后自己低头掩唇笑出声。"],
+          ["📹 私密视频 01:15", "凌晨三点趁你熟睡录下的床边独白", "夜视微光下他轻抚你脸颊压低声音：“遇到 " + uName + " 之后，我的未来全想好了，全是你。”"],
+          ["📷 加密原图", "偷存你穿他宽大白衬衫的背影抓拍", "创建时间显示凌晨两点，被他单独加了双重指纹锁珍藏。"],
+          ["📹 私密视频 00:56", "为你学做甜品翻车三次的厨房监控录像", "叱咤风云的大人物盯着烤箱如临大敌，做好最完美的一盘才端去哄你。"]
+        ).map(function(r){ return { type: r.at(0), title: r.at(1), desc: r.at(2) }; });
+        D.vaultVids = padToMin(D.vaultVids.map(function(vv) { return Object.assign({ type: "📹 加密视频", title: "私密影像" }, vv, { desc: vv.desc || vv.text || vv.txt || "" }); }), vvDef, 5).map(function(vv, i){ return Object.assign({}, vv, { id: "v" + (i + 1) }); });
+      }
+      if (Array.isArray(D.trashPics) && D.trashPics.length) {
+        const tpDef = Array.of(
+          ["🗑️ 害羞秒删 #1 · 健身后微汗紧绷的八块腹肌与人鱼线", "原本想拍给你邀功，拍完嫌太孔雀开屏耳热删进了回收站。"],
+          ["🗑️ 害羞秒删 #2 · 领口拉低露出的冷白锁骨与喉结特写", "换了三个角度找光线拍的勾引照，临发送前手滑点了删除。"],
+          ["🗑️ 害羞秒删 #3 · 手背青筋微凸握着方向盘与腕表特写", "知道你是手控专门拍了十张挑剩的废片。"],
+          ["🗑️ 害羞秒删 #4 · 对镜试戴情侣戒指的十指特写", "偷偷把两枚戒指摘下来并排套在手指上拍了一张。"]
+        ).map(function(r){ return { title: r.at(0), desc: r.at(1), restored: false }; });
+        D.trashPics = padToMin(D.trashPics.map(function(tp) { return Object.assign({ title: "🗑️ 秒删废片" }, tp, { desc: tp.desc || tp.text || tp.txt || "", restored: Boolean(tp.restored) }); }), tpDef, 5).map(function(tp, i){ return Object.assign({}, tp, { id: "tr" + (i + 1) }); });
+      }
+    } else if (id === 24 || id === 25) {
+      if (Array.isArray(D.bagItems) && D.bagItems.length > 0 && (!D.bagItems.at(0) || !D.bagItems.at(0).zone || !D.bagItems.at(0).uv)) delete D.bagItems;
+      if (Array.isArray(D.hisCloset) && D.hisCloset.some(function(c){ return !c || !c.cat || !c.scent; })) delete D.hisCloset;
+      if (Array.isArray(D.herCloset) && D.herCloset.some(function(c){ return !c || !c.cat || !c.scent; })) delete D.herCloset;
+    }
+
+    /* ==================== 26号 调音台&书房大扩容 (6音轨 + 6手稿 + 8电脑档案 = 20项丰盛搜证！) ==================== */
+    else if (id === 26 || id === 27) {
+      const trkPool26 = Array.of(
+        ["Track 01 · Lead Vocal (深夜贴麦主唱/独白干音轨)", "-1.2 dB", "#38BDF8", "🎧 独奏监听：去掉伴奏后清晰听见每句尾音后极轻的贴麦喘息，最后三秒用气音低喃了一声“……写给 " + uName + " 的”。"],
+        ["Track 02 · Secret Heartbeat (底层加密心跳采样轨)", "+3.5 dB", "#F43F5E", "🎧 抓包铁证！藏在混音最底层的律动鼓点，竟是某晚趁你熟睡贴在你心口录下的 138 BPM 真实心跳与软糯鼻音！"],
+        ["Track 03 · Midnight Keys (凌晨三点即兴温柔琴音轨)", "-2.8 dB", "#A855F7", "🎧 独奏监听：旋律温柔得像替你掖被角的手，尾段录进了窗外细雪声与他轻轻放杯子的声响。"],
+        ["Track 04 · Whispered Ad-libs (右声道隐藏耳语和声轨)", "-4.0 dB", "#10B981", "🎧 独奏监听：把右声道单独推大12dB后，听见他在副歌背后叠了一整轨极苏的低哑宠溺呢喃。"],
+        ["Track 05 · Warm Ambience (双人日常环境采样私藏轨)", "-6.5 dB", "#F59E0B", "🎧 独奏监听：里面混着你在客厅拆零食的笑声，被他像宝贝一样剪进曲子里当成永久背景印记。"],
+        ["Track 06 · Unreleased Outro (未公开终章深情告白轨)", "0.0 dB", "#EC4899", "🎧 独奏监听：全曲结束五秒空白后突然响起他的原声：“不管外头多少喧嚣，我的终点站永远只有 " + uName + "。”"]
+      ).map(function(r){ return { name: r.at(0), db: r.at(1), color: r.at(2), secret: r.at(3) }; });
+
+      const msPool26 = Array.of(
+        ["第一段原稿：今夜的风很冷，『████████████』，所以我写下了这首曲子。", "其实满脑子都是她刚才冲我笑的样子，想她想得快疯了"],
+        ["扉页钢笔批注：关于未来的全部规划，『████████████』，其余皆可舍弃。", "只要 " + uName + " 留在我的领地里开心顺遂，名利和底牌全给她当玩具"],
+        ["页脚涂改痕迹：如果哪天被她发现我『████████████』，会不会笑我太粘人？", "连她随手画的小涂鸦都拿去真空塑封锁在保险柜最顶格"],
+        ["副歌废稿原词：万千星辰落在肩头，『████████████』。", "都不及她喊我名字时扑进怀里的温度万分之一"],
+        ["夹页备忘便签：下个月排期表必须空出三天，『████████████』。", "秘密带 " + uName + " 去私人海岛过二人世界，手机全关谁都不见"],
+        ["末页落款暗印：此生全部作品与心意最高归属权——『████████████』。", "唯一不可撤销所有人：" + uName + "（亲笔签名落印）"]
+      ).map(function(r){ return { surface: r.at(0), hidden: r.at(1) }; });
+
+      const pcPool26 = Array.of(
+        ["📁", "三重加密文件夹", "【绝密】关于 " + uName + " 的 365 天宠溺与投喂计划表.xlsx", "按月份详细列满了你爱吃的时令甜点、生理期暖腹注意事项、衣服鞋码与戒圈尺寸，连你随口提过的小愿望都有100%执行进度条！"],
+        ["🌐", "凌晨03:12 搜索历史", "🔍 浏览器记录：『心上人生气不理人怎么哄最快』『女孩子冬天手脚冰凉食补方』", "平时在外面气场两米八的大人物，半夜三点居然顶着黑眼圈在搜索引擎里一条条认真做笔记！"],
+        ["🔐", "隐藏私密相册包", "Do_Not_Open_老婆绝美瞬间备份_4K原片.zip (128GB)", "点开全是抓拍你吃东西鼓腮帮子、窝在沙发打瞌睡、穿他宽大衬衫的独家高清原片，按日期整整齐齐分了二十多个子文件夹！"],
+        ["📝", "未发出文档草稿", "写给 " + uName + " 的第一封手写情书底稿_改定第9版.docx", "字斟句酌改了整整九版，平时冷峻寡言的人在文档里写满了滚烫又笨拙的剖白。"],
+        ["💍", "高定私洽确认函", "Paris_Haute_Couture_无名指专属孤品定制图纸.pdf", "半年前就已经联系欧洲传世工坊按你的指围手工打磨主石，内圈刻着你们俩的名字缩写与初遇纪念日！"],
+        ["✈️", "私人包机行程单", "【高度保密】巡演/忙完后带 " + uName + " 直飞极光玻璃屋度假方案.pptx", "连沿途每一餐的热饮温度、防寒羊绒毯品牌与烟花燃放秒数都亲自批注得清清楚楚！"],
+        ["📊", "财务自动划转令", "私人银行指令：每月收益自动划入 " + uName + " 零花副卡回执.pdf", "备注栏由他亲笔签署：无需本人二次复核，额度永久上不封顶。"],
+        ["🎞️", "桌面隐藏音频档", "趁小猫睡着偷录的呼吸声助眠白噪音_Loop.wav", "播放计数器显示他失眠赶工的深夜已经单曲循环播放了 419 次！"]
+      ).map(function(r){ return { icon: r.at(0), type: r.at(1), name: r.at(2), detail: r.at(3) }; });
+
+      if (id === 26) {
+        const colors = "#38BDF8,#F43F5E,#A855F7,#10B981,#F59E0B,#EC4899".split(",");
+        const rawSt = (D.studioTracks || Array.of()).map(function(st, idx) {
+          return Object.assign({ name: st.title || ("Track 0" + (idx + 1)), db: "-1.5 dB", color: colors.at(idx % colors.length) }, st, { secret: st.secret || st.desc || st.note || st.txt || st.text || "" });
+        });
+        D.studioTracks = padToMin(rawSt, trkPool26, 6).map(function(st, i){ return Object.assign({}, st, { id: "t" + (i + 1) }); });
+
+        const rawMs = (D.manuscripts || Array.of()).map(function(ms) {
+          let sf = String(ms.surface || ms.pub || ms.front || ms.title || ms.text || "手稿残页：『██████████』");
+          if (!sf.includes("█")) sf = sf + " 『██████████』";
+          return Object.assign({}, ms, { surface: sf, hidden: ms.hidden || ms.secret || ms.back || ms.truth || ms.desc || "" });
+        });
+        D.manuscripts = padToMin(rawMs, msPool26, 6).map(function(ms, i){ return Object.assign({}, ms, { id: "d" + (i + 1) }); });
+
+        const rawPf = (D.pcFiles || Array.of()).map(function(pf) {
+          return Object.assign({ icon: "📁", type: "加密档案", name: pf.title || "绝密文件" }, pf, { name: pf.name || pf.title || "绝密文件", detail: pf.detail || pf.desc || pf.txt || pf.text || pf.secret || "" });
+        });
+        D.pcFiles = padToMin(rawPf, pcPool26, 8).map(function(pf, i){ return Object.assign({}, pf, { id: "f" + (i + 1) }); });
+      }
+
+      if (Array.isArray(D.carItems) && D.carItems.some(function(c){ return !c || !c.zone || !c.detail; })) delete D.carItems;
+      if (id === 27 && Array.isArray(D.gpsLogs) && D.gpsLogs.length) {
+        const gpsDef = Array.of(
+          ["📍 GPS 深夜守护轨迹", "前天 01:40 · 停留 55 分钟", uLoc + "楼下街角", "🔍 轨迹还原：半夜悄悄把车停在你楼下，看着你卧室窗户灯熄灭才调头离开。"],
+          ["📍 GPS 绕路买甜点轨迹", "昨日 18:15 · 绕行 28 公里", "城南老字号手作舒芙蕾铺", "🔍 轨迹还原：嘴上说『顺路捎回来的』，其实晚高峰横跨大半座城去买刚出炉的第一锅。"],
+          ["📍 GPS 秘密踩点轨迹", "三天前 14:20 · 停留 40 分钟", "顶奢私洽珠宝工坊", "🔍 轨迹还原：独自前往核对定制信物内圈刻字与礼盒丝带配色。"],
+          ["📍 GPS 清晨接驾预热", "今日 07:30 · 提前抵达", uLoc + "地库专属车位", "🔍 轨迹还原：提前半小时到地库把副驾座椅加热和暖风开好等你下楼。"],
+          ["📍 GPS 雨夜疾驰记录", "上周五 22:05 · 全程绿波", "跨江大桥往你所在方向", "🔍 轨迹还原：听说你那边下大雨没带伞，推掉饭局一路赶过去接你。"]
+        ).map(function(r){ return { type: r.at(0), time: r.at(1), loc: r.at(2), detail: r.at(3) }; });
+        D.gpsLogs = padToMin(D.gpsLogs.map(function(gl, idx) { const dt = (gl.note && gl.detail && gl.note !== gl.detail) ? (gl.note + "（" + gl.detail + "）") : (gl.detail || gl.note || gl.desc || gl.secret || gl.txt || ""); return Object.assign({ type: "📍 GPS 停留轨迹 #0" + (idx + 1), time: "深夜驻留", loc: gl.place || "私密停留点" }, gl, { detail: dt }); }), gpsDef, 5).map(function(gl, i){ return Object.assign({}, gl, { id: "r" + (i + 1) }); });
+      }
+    } else if (id === 28 || id === 29) {
+      if (Array.isArray(D.whiskies) && D.whiskies.some(function(w){ return !w || typeof w.left !== "number" || !w.notes; })) delete D.whiskies;
+      if (Array.isArray(D.cigars) && D.cigars.some(function(c){ return !c || !c.tar || !c.box; })) delete D.cigars;
+      if (Array.isArray(D.cameras) && D.cameras.length) {
+        const camDef = Array.of(["① 书房工作台", "🎛️", cName + "坐在桌前，手边放着你的杯子。", "正无意识摩挲你们的合照相框！", "清晰看见垂眸浓密眼睫与锁骨。"], ["② 主卧大床区", "🛏️", "床头暖灯亮着，玩偶摆在枕边。", "床头温着蜂蜜水与助眠香薰。", "他枕旁压着属于你的贴身小物件。"], ["③ 岛台厨房", "🍲", "砂锅咕嘟冒着甜香热气。", "料理台贴着你的忌口便签。", "保温盅精准锁定在 55°C。"], ["④ 步入衣帽间", "👔", "你的衣物占据黄金C位。", "首饰柜顶格锁着写有你缩写的丝绒盒。", "他的西装与你的长裙紧挨一起。"], ["⑤ 阳光花房", "🐾", "落地窗鲜花盛开，暖垫铺在阳光下。", "喂食器录着你们俩的呼唤声。", "花牌写着『赠吾爱 " + uName + "』。"], ["⑥ 车库玄关", "🚘", "座驾刚停稳，感应灯亮起。", "他提着刚买回来的限定礼袋。", "低头看你消息时满眼宠溺笑意。"]).map(function(r){ return { name: r.at(0), icon: r.at(1), status: "LIVE · 在线", z1: "[1x 广角] " + r.at(2), z4: "[4x 特写] " + r.at(3), z8: "[8x 微距] " + r.at(4) }; });
+        D.cameras = padToMin(D.cameras.map(function(cm) { const d = cm.desc || cm.txt || cm.text || "高清画面传输中"; return Object.assign({ name: cm.title || "高清机位", icon: "📹", status: "LIVE", z1: "[1x 广角] " + d, z4: "[4x 特写] " + d, z8: "[8x 微距] " + d }, cm); }), camDef, 6).map(function(cm, i){ return Object.assign({}, cm, { id: "cam" + (i + 1) }); });
+      }
+    } else if (id === 30 || id === 31) {
+      if (Array.isArray(D.vouchers) && D.vouchers.some(function(v){ return !v || !v.cat || !v.fb; })) delete D.vouchers;
+      if (Array.isArray(D.stubs) && D.stubs.length) D.stubs = padToMin(D.stubs.map(function(sb) { return Object.assign({ type: "comp", icon: "🎟️", title: "典藏票根", date: sb.time || "纪念场", seat: "VIP 01" }, sb, { back: sb.back || sb.secret || sb.note || sb.desc || ("✒️ 留给 " + uName + " 的专属席。 —— " + cName) }); }), Array.of({ type: "comp", icon: "👑", title: "家属预留0排神席赠票", date: "特邀场", seat: "0排正中", back: "“提前半月给你锁死的位置。 —— " + cName + "”" }, { type: "solo", icon: "🎬", title: "私人午夜包场电影票根", date: "浪漫夜", seat: "唯一情侣座", back: "“全程光顾着在黑暗里牵你的手了。”" }, { type: "comp", icon: "🎡", title: "摩天轮顶峰烟花VIP票", date: "初雪夜", seat: "01号星空舱", back: "“升到顶点许的愿全和你有关。”" }, { type: "solo", icon: "✈️", title: "双人头等舱登机纪念联", date: "纪念日", seat: "1A & 1B", back: "“想看海随时带你飞过去。”" }, { type: "comp", icon: "🎨", title: "私人美术馆闭馆夜游票", date: "静谧夜", seat: "全场清场包馆", back: "“名画再美也不及看画的人。”" }), 6).map(function(sb, i){ return Object.assign({}, sb, { id: "s" + (i + 1) }); });
+      if (Array.isArray(D.dilemmas) && D.dilemmas.length) D.dilemmas = padToMin(D.dilemmas.map(function(dl) { return Object.assign({ q: dl.title || "二选一送命题", optA: dl.a || "选项A", optB: dl.b || "选项B", resA: dl.replyA || "他低笑揽紧你。", resB: dl.replyB || "他挑眉扣紧十指。" }, dl); }), Array.of({ q: "百亿签约现场 vs 我委屈说肚子疼，选哪边？", optA: "先签合同", optB: "搁笔飞奔找我", resA: "他摇头：“合同顶多赔钱，让你哭我不原谅自己。”", resB: "他扣紧你：“百亿项目也比不上你。”" }, { q: "别人塞纸条要我微信怎么办？", optA: "装不在意", optB: "当场宣示主权", resA: "他气笑：“我能酸得三天睡不着。”", resB: "他咬你耳垂：“当面十指紧扣把你带走。”" }), 6).map(function(dl, i){ return Object.assign({}, dl, { id: "d" + (i + 1) }); });
+    } else if (id === 32 || id === 33) {
+      if (Array.isArray(D.scratchCards) && (D.scratchCards.length < 12 || !D.scratchCards.at(0).wish)) delete D.scratchCards;
+      if (Array.isArray(D.capsules) && D.capsules.length) D.capsules = padToMin(D.capsules.map(function(cp) { const cb = attachTransHtml(cp.body || cp.text || cp.txt || cp.content || "", cp.tr || cp.trans || "", "#D97706"), rd = cp.tag || cp.date || cp.time || "心动时刻", ct = String(rd).includes("封存") ? String(rd) : ("封存于 · " + rd), io = (cp.open !== undefined) ? Boolean(cp.open) : Boolean(cp.unlocked); return Object.assign({}, cp, { tag: ct, date: ct, title: String(cp.title || "⏳ 时间胶囊"), open: io, unlocked: io, body: cb, text: cb, txt: cb }); }), Array.of({ tag: "封存于 · 初见夜", title: "⏳ 初遇手札", open: true, body: "第一眼见你时表面镇定，手心早攥出汗了。 —— " + cName }, { tag: "封存于 · 确认日", title: "⏳ 枕边承诺", open: false, body: "遇到 " + uName + " 之后，未来每一页都是你。" }, { tag: "封存于 · 深夜书房", title: "⏳ 十周年情书", open: false, body: "你在我这里永远拥有被偏爱的最高特权。" }), 5).map(function(cp, i){ return Object.assign({}, cp, { id: "cp" + (i + 1) }); });
+      D.initDistKm = toFloat(D.initDistKm, 2.6);
+      if (Array.isArray(D.footprints) && D.footprints.length) D.footprints = padToMin(D.footprints.map(function(fp) { if (typeof fp === "string") return { time: "今日稍早", place: "秘密绕路坐标", stay: "驻留 20 分钟", speed: "驱车绕行", secret: fp, loc: "秘密绕路坐标", note: fp }; const rt = String(fp.time || "今日稍早"), sm = rt.match(/[（(]([^）)]*停留[^）)]*)[）)]/), pl = fp.place || fp.loc || "私密坐标", sc = fp.secret || fp.note || fp.act || fp.desc || fp.txt || ""; return Object.assign({}, fp, { time: rt.replace(/[（(][^）)]*停留[^）)]*[）)]/g, "").trim() || rt, place: pl, loc: pl, stay: fp.stay || (sm ? sm.at(1) : "驻留 25 分钟"), speed: fp.speed || "专车绕行", secret: sc, note: sc }); }), Array.of({ time: "18:40", place: "高定甜品工坊", stay: "停留 22 分钟", speed: "驱车绕行", secret: "绕了二十公里去取为你预订的热甜品。" }, { time: "15:10", place: "私洽珠宝室", stay: "停留 45 分钟", speed: "慢逛", secret: "亲自核对了信物内圈的激光刻字。" }, { time: "昨晚 01:30", place: uLoc + "楼下", stay: "驻留 35 分钟", speed: "静默守护", secret: "看着你卧室灯熄灭才调头离开。" }), 6);
+    } else if (id === 34) {
+      if (Array.isArray(D.cecePosts) && D.cecePosts.some(function(p){ return !p || !p.q || !p.a; })) delete D.cecePosts;
+      Array.of("charBirthObj", "userBirthObj").forEach(function(bk, bi) { const bo = Reflect.get(D, bk); if (bo && typeof bo === "object") Reflect.set(D, bk, { y: toNum(bo.y || bo.year, bi === 0 ? 1996 : 2001), m: Math.min(12, Math.max(1, toNum(bo.m || bo.month, bi === 0 ? 10 : 5))), d: Math.min(31, Math.max(1, toNum(bo.d || bo.day, 18))), h: Math.min(23, Math.max(0, toNum(bo.h !== undefined ? bo.h : bo.hour, 12))), min: Math.min(59, Math.max(0, toNum(bo.min !== undefined ? bo.min : bo.minute, 30))), gender: String(bo.gender || (bi === 0 ? "乾造(男)" : "坤造(女)")), city: String(bo.city || "首尔 127°E") }); });
+    } else if (id === 35) {
+      if (Array.isArray(D.giftBoxes) && D.giftBoxes.length) D.giftBoxes = padToMin(D.giftBoxes.map(function(bx) { return Object.assign({ icon: "🎁", title: "高定礼盒", ribbon: "双面真丝缎带 + 火漆印扣", scent: "雪松冷香", card: "“唯独衬你。 —— " + cName + "”", item: bx.gift || "高定孤品", react: cName + " 秒回：“尺码分毫不差，果然衬你。”" }, bx); }), Array.of(["💎", "丝绒孤品首饰匣", "双人缩写粉钻项链"], ["🌹", "永生玫瑰八音盒", "138BPM心跳定制音乐盒"], ["🧣", "纯山羊绒暖冬礼盒", "熏满他气息的加厚围巾"], ["🔑", "火漆私宅产权礼盒", "录好指纹的私宅总钥与副卡"], ["🍾", "私人酒庄微醺礼匣", "印有你名字酒标的晚安甜白"], ["🧸", "高定安抚玩偶礼盒", "内置贴耳哄睡语音芯片玩偶"]).map(function(r){ return { icon: r.at(0), title: r.at(1), ribbon: "真丝缎带 + 火漆印扣", scent: "清冽雪松香", card: "“看到它就觉得衬你。 —— " + cName + "”", item: r.at(2), react: cName + " 秒回：“天生该归我宠着。”" }; }), 6).map(function(bx, i){ return Object.assign({}, bx, { id: "bx" + (i + 1) }); });
+      if (Array.isArray(D.relics) && D.relics.length) D.relics = padToMin(D.relics.map(function(rl) { return Object.assign({ icon: "💍", name: "定情信物", date: "珍藏" }, rl, { story: rl.story || rl.desc || rl.text || "" }); }), Array.of(["🎟️", "初遇纪念票根", "心动起点", "真空塑封在书房顶格。"], ["🧣", "共裹过的长围巾", "暖冬印记", "早被两人气息彻底浸透。"], ["💍", "刻有缩写的素圈", "主权印记", "24小时戴在手上从未摘下。"], ["🔑", "录好指纹的门匙", "同频归宿", "交给你那天起就有了家。"], ["📸", "舍不得删的合照", "偷笑瞬间", "设成了私人机永久锁屏。"], ["🧸", "街头抓的玩偶", "烟火日常", "研究半小时攻略夹出来的。"], ["☕", "岛台情侣马克杯", "清晨烟火", "把手拼成一颗爱心。"], ["🩹", "卡通创可贴包装", "心软时刻", "夹进了他的手账本里。"], ["🎵", "心跳声纹八音盒", "声纹定情", "他深夜写的专属摇篮曲。"], ["🌹", "第一束永生花罩", "永不凋零", "每天清晨亲手擦拭。"]).map(function(r){ return { icon: r.at(0), name: r.at(1), date: r.at(2), story: r.at(3) }; }), 10).map(function(rl, i){ return Object.assign({}, rl, { no: "NO." + String(i + 1).padStart(2, "0") }); });
+    } else if (id === 36) {
+      const vd10 = Array.of(
+        ["凌晨 01:15 · 删改3次未发", "0:38", "134 BPM", "刚应酬完回到房间，满脑子都是你笑起来的样子，想现在过去抱你又怕吵醒你……晚安，我的小朋友。", "听到外放里沙哑的低喃，" + cName + " 耳根微红一把按住你手机：“半夜乱翻什么草稿箱。”"],
+        ["凌晨 01:48 · 书房独白未发", "0:45", "128 BPM", "忙到一半把你白天发的那条三秒语音循环听了二十遍，突然就又有力气了。", "他轻咳偏过头，手指却勾住你：“嗯，你就是我的充电宝，不准笑我。”"],
+        ["凌晨 02:20 · 吃醋碎念未发", "0:31", "139 BPM", "今天看你对着别人笑得那么甜，心里酸得厉害……以后那种笑只准留给我一个人看，听见没？", "他捏住你下巴低哼：“既然都偷听到了，现在补哄我一句不过分吧？”"],
+        ["凌晨 02:55 · 趁你熟睡偷录", "0:52", "118 BPM", "听着你均匀的呼吸声才觉得踏实。遇到 " + uName + " 之前我没想过归宿是什么样，现在全想好了，全是你。", "他将你捞进怀里下巴抵着你发顶：“每一个字都作数，一辈子有效。”"],
+        ["昨日 23:40 · 练习称呼未发", "0:26", "142 BPM", "宝宝……老婆……乖乖……啧，怎么每换一种叫法心跳都这么快。", "他耳尖红透捂住你的耳朵：“那段是试麦！……你想听哪个，以后私下天天叫给你听。”"],
+        ["雨夜 00:35 · 车内静坐未发", "0:41", "124 BPM", "把车停在你楼下看了半小时窗户。只要知道你在上面安稳睡着，吹会儿冷风也觉得甜。", "他握住你微凉指尖揣进兜里：“下次不傻等了，直接上楼抱你。”"],
+        ["清晨 06:10 · 早起凝视未发", "0:29", "116 BPM", "看你卷着被子只露出一小撮呆毛，差点没忍住把今天所有行程全推了陪你赖床。", "他低笑刮了刮你鼻尖：“今晚早点回来赔你一整晚赖床时间。”"],
+        ["午后 15:20 · 想念走神未发", "0:33", "130 BPM", "刚路过橱窗看见一条很衬你的裙子，已经让人包起来送去家里衣帽间了，晚上穿给我看。", "他眼神微暗贴近你耳畔：“尺码我闭着眼都能报准。”"],
+        ["深夜 03:08 · 微醺真心话", "0:49", "136 BPM", "外头人人都说我冷心冷情，只有我自己清楚，所有的软肋和底牌早就双手奉到 " + uName + " 手里了。", "他扣紧你十指吻在手背上：“醉话也是真话，命都是你的。”"],
+        ["凌晨 04:02 · 哄睡轻哼未发", "0:58", "112 BPM", "怕语音提示音震醒你，录在草稿箱里替我说声我爱你……好梦，明天睁眼第一秒见。", "他温柔替你理好鬓发：“以后不用录草稿了，每晚当面贴着耳朵哄你睡。”"]
+      ).map(function(r) { return { time: r.at(0), dur: r.at(1), bpm: r.at(2), txt: r.at(3), text: r.at(3), react: r.at(4) }; });
+      if (Array.isArray(D.voiceDrafts) && D.voiceDrafts.length) {
+        const mappedVd = D.voiceDrafts.map(function(vd, idx) {
+          const vt = vd.txt || vd.text || vd.body || vd.t || vd._txt || "";
+          const rt = vd.react || vd.shame || vd.reply || vd.res || vd._react || ("听到手机公放出这段录音，" + cName + " 耳根微红伸手按住了你的屏幕。");
+          const tm = (vd.tag && vd.time && !String(vd.time).includes(vd.tag)) ? (vd.time + " · " + vd.tag) : (vd.time || "凌晨未发草稿");
+          return Object.assign({}, vd, { time: tm, dur: vd.dur || "0:42", bpm: vd.bpm || ((122 + idx * 5) + " BPM"), txt: attachTransHtml(vt, vd.tr || vd.trans || "", "#A855F7"), text: vt, react: rt });
+        });
+        D.voiceDrafts = padToMin(mappedVd, vd10, 10).map(function(vd, i) { return Object.assign({}, vd, { id: "vd" + (i + 1) }); });
+      }
+      if (Array.isArray(D.recorderFiles) && D.recorderFiles.length) D.recorderFiles = padToMin(D.recorderFiles.map(function(rf) { const dt = attachTransHtml(rf.txt || rf.text || rf.desc || rf.body || "", rf.tr || "", "#A855F7"); return Object.assign({ title: "Rec_私密录音.wav", dur: "00:35" }, rf, { txt: dt, desc: dt, text: dt }); }), Array.of({ title: "Rec_01_备忘叮嘱.wav", dur: "00:32", txt: "记住她胃娇气不耐寒，所有饮品一律温热去冰。" }, { title: "Rec_02_灵感哼唱.wav", dur: "00:48", txt: "低沉温柔的清唱旋律，尾音轻唤了一声你的小名。" }, { title: "Rec_03_纪念日筹备.wav", dur: "00:25", txt: "提前锁定顶层花房与烟花机位，不许走漏半点风声。" }, { title: "Rec_04_睡前轻哄.wav", dur: "00:55", txt: "专门录给失眠夜晚听的低音炮睡前故事。" }), 5).map(function(rf, i){ return Object.assign({}, rf, { id: "rf" + (i + 1) }); });
+      if (Array.isArray(D.noiseClips) && D.noiseClips.length) D.noiseClips = padToMin(D.noiseClips.map(function(nc) { const st = attachTransHtml(nc.secret || nc.hidden || nc.clear || nc.txt || nc.text || "", nc.tr || "", "#A855F7"); return Object.assign({ title: "底噪采样.wav", surf: nc.surface || "表面：环境白噪音" }, nc, { secret: st, hidden: st, txt: st }); }), Array.of({ title: "Clip_01_深夜环境音.wav", surf: "表面：安静的翻书声与微风", secret: "🔊 [+24dB 声纹破译] 极轻的叹息：“好想把 " + uName + " 藏起来只给我一个人看。”" }, { title: "Clip_02_挂断前1秒.wav", surf: "表面：微弱电流底噪", secret: "🔊 [+24dB 声纹破译] 贴着听筒落下一记轻吻：“晚安，小祖宗。”" }, { title: "Clip_03_伴奏尾音采样.wav", surf: "表面：钢琴混响渐弱", secret: "🔊 [+24dB 声纹破译] 双人同频的 138 BPM 心跳采样与气音低笑。" }, { title: "Clip_04_衣料摩擦音.wav", surf: "表面：布料窸窣声", secret: "🔊 [+24dB 声纹破译] 趁你睡熟替你盖好被子时的低语：“乖乖睡吧。”" }), 5).map(function(nc, i){ return Object.assign({}, nc, { id: "nc" + (i + 1) }); });
+    } else if (id === 37) {
+      if (Array.isArray(D.ghostMemos) && D.ghostMemos.length) D.ghostMemos = padToMin(toPlainStrList(D.ghostMemos), Array.of("屏幕这么凉，别光着脚坐在地板上玩手机，快回被窝里去。", "刚看见推送弹窗有个男模广告，我已经顺着网线帮你屏蔽拉黑了。", "手指贴在玻璃上多停三秒钟，让我借一点你的体温。", "晚上起风了，我刚操纵智能家居把你卧室空调调高了两度。", "不准熬夜刷手机了，再不睡我就把你屏幕亮度调暗哄你闭眼。"), 6);
+      if (Array.isArray(D.lockedApps) && D.lockedApps.length) D.lockedApps = padToMin(D.lockedApps.map(function(la) { return Object.assign({ name: la.title || "手机应用", desc: la.txt || "已被贴封条接管", locked: la.locked !== undefined ? Boolean(la.locked) : true }, la); }), Array.of({ name: "🌟 帅哥颜值混剪收藏夹", desc: "已被贴上专属封条锁死，禁止对着别人犯花痴", locked: true }, { name: "📱 锁屏壁纸设置", desc: "已从系统底层锁定为『" + cName + " 专属领地』", locked: true }, { name: "🍵 同城热饮闪送", desc: "刚操纵免密支付给你点了热燕麦红枣牛乳（去冰）", locked: false }, { name: "⏰ 明日早八闹钟", desc: "心疼你太累，偷偷帮你往后推迟了半小时", locked: false }), 5).map(function(la, i){ return Object.assign({}, la, { id: i + 1 }); });
+      if (Array.isArray(D.albumDoodles) && D.albumDoodles.length) D.albumDoodles = padToMin(D.albumDoodles.map(function(ad) { return Object.assign({ icon: ad.emoji || "🎨", title: ad.name || "相册照片", sub: ad.desc || "鬼手涂鸦", toast: "👻 " + cName + "：“只准看我！”", hot: Boolean(ad.hot) }, ad); }), Array.of({ icon: "🎨🧣", title: uName + " 的露肩自拍", sub: "锁骨被画上厚围巾+『怕你着凉』", toast: "👻 穿这么薄拍照不冷吗？我给你画了件高领毛衣盖住了。", hot: false }, { icon: "🎤💢", title: "路人帅哥街拍图", sub: "脸被画上大叉+『只准看 " + cName + "』", toast: "🍋 手机震动发烫！他醋意爆棚：相册里只准存我一个人的脸！", hot: true }, { icon: "📸❤️", title: "双人影子合照", sub: "周围画满小爱心与锁链印记", toast: "👻 这张我设成系统底层永久保护文件了，永远不准删。", hot: false }), 4);
+    }
+    return D;
+  }
+
+  function attachApp01Hooks(P, D) {
+    const timer = setInterval(function() {
+      if (!window.M1) return; clearInterval(timer);
+      window.M1.toggleLike = function(pid) {
+        const p = (D.posts || Array.of()).find(function(x) { return x.id == pid; }); if (!p) return;
+        p.likes = p.likes || Array.of();
+        const u = D.userName || "我", idx = p.likes.indexOf(u);
+        if (idx === -1) { p.likes.unshift(u); P.vibrate(18); P.burst("❤️", "rise", 8); P.toast("❤️ 已点赞！"); P.log("在朋友圈给「" + (p.who === "char" ? D.charName : (p.name || u)) + "」点了赞"); }
+        else { p.likes.splice(idx, 1); P.vibrate(10); P.toast("已取消点赞"); }
+        const curOn = document.querySelector(".m1-fbar .on"), tTxt = curOn ? curOn.textContent : "";
+        window.M1.setTab(tTxt.includes("只看") ? "char" : (tTxt.includes("仅我") ? "only" : (tTxt.includes("相册") ? "me" : "all")));
+      };
+      function bindLikes() {
+        document.querySelectorAll(".m1-row").forEach(function(row) {
+          const cmtBtn = row.querySelector("button.m1-btn[onclick*='M1.cmt']"); if (!cmtBtn) return;
+          const m = (cmtBtn.getAttribute("onclick") || "").match(/M1\.cmt\(([^)]+)\)/); if (!m) return;
+          const pid = m.at(1), p = (D.posts || Array.of()).find(function(x) { return x.id == pid; }); if (!p) return;
+          const liked = (p.likes || Array.of()).includes(D.userName || "我");
+          const lkLine = row.querySelector(".m1-lkline");
+          if (lkLine && !lkLine.dataset.bound) { lkLine.dataset.bound = "1"; lkLine.style.cursor = "pointer"; lkLine.onclick = function() { window.M1.toggleLike(pid); setTimeout(bindLikes, 30); }; }
+          const metaBox = row.querySelector(".m1-meta > div");
+          if (metaBox && !metaBox.querySelector(".m1-like-pill")) {
+            const btn = document.createElement("span"); btn.className = "m1-like-pill";
+            btn.style.cssText = "padding:2px 8px;border-radius:6px;cursor:pointer;font-size:10.5px;font-weight:800;background:" + (liked ? "#FFE4E6" : "var(--sub)") + ";color:" + (liked ? "#E11D48" : "var(--lnk)");
+            btn.innerHTML = liked ? "❤️ 已赞" : "🤍 赞";
+            btn.onclick = function() { window.M1.toggleLike(pid); setTimeout(bindLikes, 30); };
+            metaBox.prepend(btn);
+          }
+        });
+      }
+      bindLikes(); P.stage().addEventListener("click", function() { setTimeout(bindLikes, 40); });
+    }, 70);
+  }
+
+  function attachApp03Hooks(P, D) {
+    const timer = setInterval(function() {
+      if (!window.WB) return; clearInterval(timer);
+      const origLike = window.WB.like;
+      window.WB.like = function(fid) {
+        const f = (D.feeds || Array.of()).find(function(x) { return x.id == fid; });
+        if (f) {
+          const was = !!f.liked; if (origLike) origLike(fid);
+          if (f.liked === was) f.liked = !was;
+          const d = f.liked ? 1 : -1;
+          if (typeof f.lk === "number") f.lk += d; if (typeof f.likes === "number") f.likes += d;
+        } else if (origLike) origLike(fid);
+        setTimeout(syncDom, 25);
+      };
+      function syncDom() {
+        document.querySelectorAll(".wb-card").forEach(function(card) {
+          const inp = card.querySelector("input[id^='wbc-']");
+          const fid = inp ? inp.id.replace("wbc-", "") : null;
+          const f = fid ? (D.feeds || Array.of()).find(function(x) { return x.id == fid; }) : null;
+          if (f) card.querySelectorAll("[onclick*='WB.like']").forEach(function(btn) { btn.innerHTML = (f.liked ? "❤️ 已赞 " : "🤍 赞 ") + (f.lk || f.likes || 1); if (f.liked) btn.style.color = "#FF2D55"; });
+        });
+      }
+      syncDom(); P.stage().addEventListener("click", function() { setTimeout(syncDom, 35); });
+    }, 70);
+  }
+
+  function loadFast(file, cb) {
+    let done = false;
+    function finish() { if (done) return; done = true; if (cb) cb(); }
+    const s1 = document.createElement("script"); s1.src = CDN_A + file + ".js"; s1.onload = finish;
+    const fbTimer = setTimeout(function() {
+      if (done) return;
+      const s2 = document.createElement("script"); s2.src = CDN_B + file + ".js"; s2.onload = finish; document.head.appendChild(s2);
+    }, 1800);
+    s1.onerror = function() {
+      clearTimeout(fbTimer); if (done) return;
+      const s2 = document.createElement("script"); s2.src = CDN_B + file + ".js"; s2.onload = finish; document.head.appendChild(s2);
+    };
+    document.head.appendChild(s1);
+  }
+
+  async function fetchTextFast(file) {
+    try { const r = await fetch(CDN_A + file + ".js"); if (r.ok) return await r.text(); } catch (e) {}
+    return await fetch(CDN_B + file + ".js").then(function(r){ return r.text(); });
+  }
+
+  async function loadRestoredPod(P, D, id, ns, file, pairStr) {
+    const pairIds = pairStr.split(",");
+    if (!Reflect.get(window, ns)) Reflect.set(window, ns, {});
+    if (typeof Reflect.get(Reflect.get(window, ns), String(id)) !== "function") {
+      try {
+        let code = await fetchTextFast(file);
+        const yrRe = new RegExp("199" + "3", "g");
+        if (file === "v5c" || file === "v3b") code = code.replace(yrRe, "传世典藏");
+        if (file === "v3b" && (D.charTaboo || D.userTaboo)) {
+          const pos = Math.max(0, code.indexOf("charTaboo")), seg = code.slice(pos, pos + 280);
+          if (/charTaboo\s*\|\|\s*\[/.test(seg) && !Array.isArray(D.charTaboo)) {
+            D.charTaboo = String(D.charTaboo).split(/[·,，；;]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+            D.userTaboo = String(D.userTaboo || "").split(/[·,，；;]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+          } else if (!/charTaboo\s*\|\|\s*\[/.test(seg) && Array.isArray(D.charTaboo)) {
+            D.charTaboo = toPlainStrList(D.charTaboo).join(" · ");
+            D.userTaboo = toPlainStrList(D.userTaboo || Array.of()).join(" · ");
+          }
+        }
+        const re = new RegExp("window\\." + ns + "\\s*=\\s*function", "g");
+        let idx = 0;
+        code = code.replace(re, function() { const k = pairIds.at(idx) || pairIds.at(0); idx += 1; return "window." + ns + '["' + k + '"] = function'; });
+        const sc = document.createElement("script"); sc.textContent = code; document.head.appendChild(sc);
+      } catch (e) {}
+    }
+    const fn = Reflect.get(Reflect.get(window, ns), String(id));
+    if (typeof fn === "function") fn(P, D);
+  }
+
+  window.PRISM_DEV = function(P, D) {
+    normalizeData(D);
+    if (P && P.state) {
+      if (D.charAva && !P.state.charAva) P.state.charAva = D.charAva;
+      if (D.userAva && !P.state.userAva) P.state.userAva = D.userAva;
+    }
+    updateTopEnvBar(D);
+    setTimeout(function() { updateTopEnvBar(D); }, 60);
+
+    const id = D.appId;
+    if ((D.universalMode === true && id >= 38) || id >= 39 || id < 1) return renderInfinitePro(P, D);
+    if (id === 5 || id === 6 || id === 8 || id === 9) {
+      return loadFast("v12-pro", function() {
+        if (window.PRISM_PRO && typeof Reflect.get(window.PRISM_PRO, id) === "function") Reflect.get(window.PRISM_PRO, id)(P, D);
+      });
+    }
+    if (id <= 7) {
+      return loadFast("v1-router", function() {
+        if (id === 1) attachApp01Hooks(P, D);
+        if (id === 3) attachApp03Hooks(P, D);
+      });
+    }
+    if (id === 10 || id === 11) {
+      return loadFast("v2b", function() {
+        if (id === 10) attachApp10DomObserver(P, D);
+      });
+    }
+    if (id === 12) {
+      fetchTextFast("v2c").then(function(code) {
+        const tlKeys = Array.from(new Set((code.match(/\btl\.([a-zA-Z0-9_]+)/g) || Array.of()).map(function(x) { return x.slice(3); })));
+        (D.timeline || Array.of()).forEach(function(it) { tlKeys.forEach(function(k) { if (Reflect.get(it, k) === undefined) Reflect.set(it, k, it.secret || it.title || ""); }); });
+        loadFast("v2c");
+      }).catch(function() { loadFast("v2c"); });
+      return;
+    }
+    if (id === 15 || id === 16) return loadRestoredPod(P, D, id, "PRISM_V3", "v3b", "15,16");
+    if (id <= 17) return loadFast("pod-3");
+    if (id <= 23) {
+      const v4Cfg = { "18":{f:"v4a",p:"18,19"}, "19":{f:"v4a",p:"18,19"}, "20":{f:"v4b",p:"20,21"}, "21":{f:"v4b",p:"20,21"}, "22":{f:"v4c",p:"22,23"}, "23":{f:"v4c",p:"22,23"} };
+      const c4 = Reflect.get(v4Cfg, String(id));
+      return loadRestoredPod(P, D, id, "PRISM_V4", c4.f, c4.p);
+    }
+    if (id <= 29) {
+      const v5Cfg = { "24":{f:"v5a",p:"24,25"}, "25":{f:"v5a",p:"24,25"}, "26":{f:"v5b",p:"26,27"}, "27":{f:"v5b",p:"26,27"}, "28":{f:"v5c",p:"28,29"}, "29":{f:"v5c",p:"28,29"} };
+      const c5 = Reflect.get(v5Cfg, String(id));
+      return loadRestoredPod(P, D, id, "PRISM_V5", c5.f, c5.p);
+    }
+    if (id <= 36) {
+      const v6Map = { "30":"v6a", "31":"v6a", "32":"v6b", "33":"v6b", "34":"v6c-clean", "35":"v6d", "36":"v6d" };
+      return loadFast(Reflect.get(v6Map, String(id)), function() {
+        if (window.PRISM_V6 && typeof Reflect.get(window.PRISM_V6, id) === "function") Reflect.get(window.PRISM_V6, id)(P, D);
+      });
+    }
+    if (id <= 38) {
+      return loadFast(id === 38 ? "v7b-origin" : "v7a-dynamic", function() {
+        if (window.PRISM_V7 && typeof Reflect.get(window.PRISM_V7, id) === "function") Reflect.get(window.PRISM_V7, id)(P, D);
+      });
+    }
+    return renderInfinitePro(P, D);
+  };
+
+  if (window.PrismOS && document.getElementById("prism-stage")) {
+    window.PRISM_DEV(window.PrismOS, window.PrismOS.data || window.PRISM_DATA || {});
+  }
+})();
